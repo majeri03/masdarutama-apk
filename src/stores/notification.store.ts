@@ -75,6 +75,8 @@ export const useNotificationStore = create<NotificationState>()(
         try {
           const state = get();
           const addNotif = useNotificationCenterStore.getState().addNotification;
+          type PendingLocalNotif = { title: string; body: string; dedupKey: string; id?: string; data: Record<string, unknown> };
+          const pending: PendingLocalNotif[] = [];
 
           // 1. Hutang / Piutang Jatuh Tempo
           try {
@@ -94,8 +96,7 @@ export const useNotificationStore = create<NotificationState>()(
                 const title = '⚠️ Hutang Jatuh Tempo!';
                 const body = `${count} hutang/piutang jatuh tempo. Total: Rp${totalAmount.toLocaleString('id-ID')}`;
                 if (shouldSendNotif(state._lastDebtNotifAt, title, body)) {
-                  addNotif({ dedupKey: `debt-overdue-${count}`, title, body, data: { screen: 'Debt' } });
-                  scheduleLocalNotification(title, body, { screen: 'Debt' }, 'masdar_channel_v3');
+                  pending.push({ title, body, dedupKey: `debt-overdue-${count}`, data: { screen: 'Debt' } });
                   set({ _lastDebtNotifAt: Date.now() });
                 }
               }
@@ -118,8 +119,7 @@ export const useNotificationStore = create<NotificationState>()(
                 const title = '🛒 Purchase Order Pending';
                 const body = `Ada ${count} PO yang belum dikonfirmasi/diterima.`;
                 if (shouldSendNotif(state._lastPoNotifAt, title, body)) {
-                  addNotif({ dedupKey: `po-pending-${count}`, title, body, data: { screen: 'Purchase' } });
-                  scheduleLocalNotification(title, body, { screen: 'Purchase' }, 'masdar_channel_v3');
+                  pending.push({ title, body, dedupKey: `po-pending-${count}`, data: { screen: 'Purchase' } });
                   set({ _lastPoNotifAt: Date.now() });
                 }
               }
@@ -149,8 +149,7 @@ export const useNotificationStore = create<NotificationState>()(
                     // WS-2: params membawa saleId juga (dulu hanya invoiceNumber)
                     // supaya ketukan notifikasi membuka DETAIL penjualan itu di
                     // History, bukan sekadar daftar yang difilter.
-                    addNotif({ id: `local-sale-${latest.id}`, dedupKey: `sale-${latest.id}`, title, body, data: { screen: 'History', params: { saleId: latest.id, invoiceNumber: latest.invoiceNumber } } });
-                    scheduleLocalNotification(title, body, { screen: 'History', params: { saleId: latest.id, invoiceNumber: latest.invoiceNumber } }, 'masdar_channel_v3');
+                    pending.push({ id: `local-sale-${latest.id}`, dedupKey: `sale-${latest.id}`, title, body, data: { screen: 'History', params: { saleId: latest.id, invoiceNumber: latest.invoiceNumber } } });
                     set({ _lastSaleNotifAt: Date.now() });
                   }
                 }
@@ -180,13 +179,32 @@ export const useNotificationStore = create<NotificationState>()(
                   // kalau produknya berganti tapi jumlahnya tetap 1, kunci
                   // `low-stock-1` yang lama akan menelan notifikasi baru.
                   const stockDedupKey = singleProductId ? `low-stock-${singleProductId}` : `low-stock-${count}`;
-                  addNotif({ dedupKey: stockDedupKey, title, body, data: { screen: 'Products', params: stockParams } });
-                  scheduleLocalNotification(title, body, { screen: 'Products', params: stockParams }, 'masdar_channel_v3');
+                  pending.push({ dedupKey: stockDedupKey, title, body, data: { screen: 'Products', params: stockParams } });
                   set({ _lastStockNotifAt: Date.now() });
                 }
               }
             }
           } catch {}
+
+          // Coalescer: gabungkan bunyi jadi MAKSIMAL SATU per putaran polling.
+          // Semua kejadian tetap masuk sebagai baris sendiri di pusat notifikasi;
+          // kalau >1 kejadian, bunyikan satu notifikasi ringkasan saja.
+          if (pending.length > 0) {
+            const seenKeys = new Set<string>();
+            const unique = pending.filter((p) => { if (seenKeys.has(p.dedupKey)) return false; seenKeys.add(p.dedupKey); return true; });
+            for (const p of unique) {
+              addNotif({ id: p.id, dedupKey: p.dedupKey, title: p.title, body: p.body, data: p.data });
+            }
+            if (unique.length === 1) {
+              const p = unique[0];
+              scheduleLocalNotification(p.title, p.body, { ...p.data, dedupKey: p.dedupKey }, 'masdar_channel_v3');
+            } else {
+              const clean = (t: string) => t.replace(/^[^\p{L}\p{N}]+/u, '').replace(/!$/, '');
+              const summaryTitle = `🔔 ${unique.length} update baru`;
+              const summaryBody = unique.map((p) => clean(p.title)).join(', ') + ' — ketuk untuk melihat.';
+              scheduleLocalNotification(summaryTitle, summaryBody, { screen: 'NotificationCenter' }, 'masdar_channel_v3');
+            }
+          }
 
           set({ lastFetched: Date.now() });
         } catch (error) {
