@@ -6,6 +6,7 @@ import {
   normalizeNotificationData,
   deriveDedupKey,
   humanizeNotificationBody,
+  extractInvoiceNumber,
 } from '../utils/notificationText';
 
 export interface AppNotification {
@@ -36,12 +37,12 @@ interface NotificationCenterState {
 }
 
 /**
- * PATCH mark-as-read yang masih "in-flight". clearReadNotifications WAJIB
+ * PATCH mark-as-read yang masih \"in-flight\". clearReadNotifications WAJIB
  * menunggu semuanya selesai dulu — kalau tidak, ada race: pengguna mengetuk
- * notifikasi (PATCH belum sampai) lalu menekan "Bersihkan Terbaca"
+ * notifikasi (PATCH belum sampai) lalu menekan \"Bersihkan Terbaca\"
  * (DELETE ...?clearRead=true hanya menghapus yang isRead=true di server),
  * baris itu lolos dari DELETE lalu MUNCUL LAGI saat fetch berikutnya.
- * Inilah salah satu penyebab "sudah dihapus tapi muncul lagi".
+ * Inilah salah satu penyebab \"sudah dihapus tapi muncul lagi\".
  */
 const pendingMarkRead = new Set<Promise<unknown>>();
 
@@ -79,10 +80,16 @@ export const useNotificationCenterStore = create<NotificationCenterState>()(
         const data = normalizeNotificationData(notif.data);
         const title = notif.title || 'Notifikasi Baru';
         const body = humanizeNotificationBody(notif.body, data);
-        const dedupKey = deriveDedupKey(data, notif.dedupKey);
+        const dedupKey = deriveDedupKey(data, notif.dedupKey, notif.body);
         const id = notif.id ?? Date.now().toString() + Math.random().toString(36).substring(2, 9);
         if (state.notifications.some((n) => n.id === id)) return;
         if (dedupKey && state.notifications.some((n) => n.dedupKey === dedupKey)) return;
+        // FIX (Des 2026): kunci cadangan nomor invoice — salinan bersih
+        // ("Umum — Invoice #INV-...") dan salinan JSON mentah yang sudah
+        // di-humanize ("Pesanan baru — Invoice #INV-...") merujuk invoice
+        // yang sama walau bodynya berbeda dan dedupKey-nya sempat hilang.
+        const invoice = extractInvoiceNumber(body);
+        if (invoice && state.notifications.some((n) => n.title === title && extractInvoiceNumber(n.body) === invoice)) return;
         const now = Date.now();
         if (state.notifications.some((n) => n.title === title && n.body === body &&
           (now - new Date(n.date).getTime()) < 2 * 60 * 1000)) return;
@@ -110,7 +117,7 @@ export const useNotificationCenterStore = create<NotificationCenterState>()(
           ),
         }));
         // Hanya kirim ke server untuk ID server asli — ID lokal (awalan
-        // "local-") tidak ada di DB, dulu PATCH-nya gagal diam-diam.
+        // \"local-\") tidak ada di DB, dulu PATCH-nya gagal diam-diam.
         // WS-2: PATCH dilacak supaya clearReadNotifications bisa menunggu
         // PATCH ini selesai dulu (menghilangkan race hapus-vs-tandai-baca).
         if (!id.startsWith('local-')) {
@@ -127,25 +134,25 @@ export const useNotificationCenterStore = create<NotificationCenterState>()(
 
       // WS-2 (25 Nov 2026): hapus SATU notifikasi. Sebelumnya layar tidak
       // punya tombol hapus per item sama sekali — pengguna hanya bisa
-      // "Bersihkan Terbaca", yang diam-diam gagal kalau baris itu belum
+      // \"Bersihkan Terbaca\", yang diam-diam gagal kalau baris itu belum
       // sempat tertandai dibaca di server. Hapus per ID tidak tergantung
       // isRead, jadi deterministik. Kalau server gagal, item dikembalikan
       // ke daftar dan pemanggil menampilkan pesan error (tidak lagi
-      // gagal diam-diam lalu "muncul lagi" tanpa penjelasan).
+      // gagal diam-diam lalu \"muncul lagi\" tanpa penjelasan).
       deleteNotification: async (id) => {
         const target = get().notifications.find((n) => n.id === id);
         if (!target) return false;
         set((state) => ({
           notifications: state.notifications.filter((n) => n.id !== id),
         }));
-        // ID lokal (push/polling, awalan "local-") tidak ada di DB.
+        // ID lokal (push/polling, awalan \"local-\") tidak ada di DB.
         if (id.startsWith('local-')) return true;
         try {
           await api.delete(`/api/notifications?id=${encodeURIComponent(id)}`);
           return true;
         } catch (e) {
           // Server gagal (offline / 401 / 404): kembalikan item supaya
-          // tidak terlihat "sudah dihapus" padahal masih ada di server
+          // tidak terlihat \"sudah dihapus\" padahal masih ada di server
           // dan akan muncul lagi saat fetch berikutnya.
           set((state) => ({
             notifications: [target, ...state.notifications].sort(
@@ -237,7 +244,10 @@ export const useNotificationCenterStore = create<NotificationCenterState>()(
                   // productId (lihat deriveDedupKey): salinan bersih dan
                   // salinan JSON-mentah dari penjualan yang sama akhirnya
                   // punya kunci yang sama dan hanya satu yang tampil.
-                  dedupKey: deriveDedupKey(data, item.dedupKey ?? undefined),
+                  // FIX (Des 2026): teruskan juga item.body mentah — kalau
+                  // body itu JSON payload push lama, saleId/doId/productId
+                  // di dalamnya dipakai untuk menurunkan dedupKey.
+                  dedupKey: deriveDedupKey(data, item.dedupKey ?? undefined, item.body),
                   data,
                 };
               })
@@ -246,7 +256,7 @@ export const useNotificationCenterStore = create<NotificationCenterState>()(
               // bersih + satu JSON mentah, yang lolos dari guard 5 menit
               // backend karena judul+isinya berbeda), keduanya tampil.
               // Simpan yang terbaru per dedupKey; tanpa dedupKey, pakai
-              // judul+isi sebagai kunci.
+              // nomor invoice sebagai kunci cadangan, lalu judul+isi.
               // FIX tsc (26 Nov 2026, TS7006): rantai di atas berawal dari
               // `res.data` (any dari axios), jadi hasil .map() juga `any`
               // dan callback .filter() ini tidak mendapat tipe kontekstual —
@@ -254,18 +264,22 @@ export const useNotificationCenterStore = create<NotificationCenterState>()(
               // AppNotification (bentuk objek hasil .map() sudah sama, dan
               // `remoteItems` di bawah memang dideklarasi AppNotification[]).
               .filter((item: AppNotification, index: number, arr: AppNotification[]) => {
-                const key = item.dedupKey ?? `${item.title}||${item.body}`;
-                return arr.findIndex((n: AppNotification) => (n.dedupKey ?? `${n.title}||${n.body}`) === key) === index;
+                const key = item.dedupKey ?? extractInvoiceNumber(item.body) ?? `${item.title}||${item.body}`;
+                return arr.findIndex((n: AppNotification) => (n.dedupKey ?? extractInvoiceNumber(n.body) ?? `${n.title}||${n.body}`) === key) === index;
               });
 
             // Merge dengan notifikasi lokal: dedup by ID, LALU by dedupKey,
             // LALU by judul+isi — salinan lokal (ID acak) dari kejadian yang
             // sama dengan baris server harus dibuang, dulu keduanya tampil berdua.
+            // FIX (Des 2026): dedup juga by nomor invoice — salinan lokal
+            // bersih dan baris server JSON-mentah dari invoice yang sama
+            // tetap dikenali sebagai satu kejadian walau dedupKey hilang.
             const local = get().notifications.filter((n) => (now - new Date(n.date).getTime()) < THREE_DAYS_MS);
             const existingIds = new Set(remoteItems.map((n) => n.id));
             const remoteDedupKeys = new Set(remoteItems.map((n) => n.dedupKey).filter(Boolean));
             const remoteKeys = new Set(remoteItems.map((n) => `${n.title}||${n.body}`));
-            const merged = [...remoteItems, ...local.filter((n) => !existingIds.has(n.id) && !(n.dedupKey && remoteDedupKeys.has(n.dedupKey)) && !remoteKeys.has(`${n.title}||${n.body}`))];
+            const remoteInvoices = new Set(remoteItems.map((n) => extractInvoiceNumber(n.body)).filter(Boolean));
+            const merged = [...remoteItems, ...local.filter((n) => !existingIds.has(n.id) && !(n.dedupKey && remoteDedupKeys.has(n.dedupKey)) && !remoteKeys.has(`${n.title}||${n.body}`) && !(extractInvoiceNumber(n.body) && remoteInvoices.has(extractInvoiceNumber(n.body) as string)))];
 
             merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
             set({ notifications: merged, isLoading: false });
