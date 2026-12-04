@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import * as Device from 'expo-device';
 import * as Notifications from 'expo-notifications';
 import Constants from 'expo-constants';
-import { Platform } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import api from '../services/api';
 import { useNotificationCenterStore } from '../stores/notificationCenter.store';
@@ -271,6 +271,29 @@ export async function registerForPushNotificationsAsync(): Promise<string | unde
 }
 
 const STORED_PUSH_TOKEN_KEY = 'masdar_expo_push_token';
+const PUSH_TOKEN_SYNC_KEY = 'masdar_push_token_sync';
+
+// Penanda apakah token sudah berhasil terdaftar di server (bukan cuma
+// tersimpan lokal). Tanpa ini, token yang gagal terkirim saat login tidak
+// pernah dicoba lagi dan diagnostik menampilkan token seolah sudah terdaftar.
+let lastTokenSyncAttemptAt = 0;
+
+async function readPushTokenSync(): Promise<{ token?: string; syncedAt?: number; lastAttemptAt?: number; ok?: boolean }> {
+  try {
+    const raw = await AsyncStorage.getItem(PUSH_TOKEN_SYNC_KEY);
+    if (!raw) return {};
+    return JSON.parse(raw) ?? {};
+  } catch {
+    return {};
+  }
+}
+
+async function writePushTokenSync(patch: { token?: string; syncedAt?: number; lastAttemptAt?: number; ok?: boolean }): Promise<void> {
+  try {
+    const prev = await readPushTokenSync();
+    await AsyncStorage.setItem(PUSH_TOKEN_SYNC_KEY, JSON.stringify({ ...prev, ...patch }));
+  } catch {}
+}
 
 /** Tes cepat: kirim satu notifikasi lokal langsung. Dipakai tombol "Tes Notifikasi". */
 export async function sendTestNotification(): Promise<{ ok: boolean; permission: string; reason?: string }> {
@@ -291,13 +314,15 @@ export async function sendTestNotification(): Promise<{ ok: boolean; permission:
   return { ok: true, permission: status };
 }
 
-export async function getPushTokenStatus(): Promise<{ permission: string; tokenPreview: string; isDevice: boolean }> {
+export async function getPushTokenStatus(): Promise<{ permission: string; tokenPreview: string; isDevice: boolean; synced: boolean }> {
   const { status } = await Notifications.getPermissionsAsync();
   const stored = (await AsyncStorage.getItem(STORED_PUSH_TOKEN_KEY)) ?? '';
+  const sync = await readPushTokenSync();
   return {
     permission: status,
     tokenPreview: stored ? stored.slice(0, 30) + '...' : '(belum ada token tersimpan)',
     isDevice: Device.isDevice,
+    synced: sync.ok === true && !!sync.token && sync.token === stored,
   };
 }
 
@@ -305,22 +330,31 @@ export async function syncPushTokenToServer(customToken?: string): Promise<strin
   try {
     const token = customToken || (await registerForPushNotificationsAsync());
     if (!token) return undefined;
+
+    // Kirim token ke backend multi-device registration. Token HANYA
+    // disimpan lokal SETELAH server berhasil menerimanya — sebelumnya
+    // token disimpan dulu lalu POST bisa gagal diam-diam, sehingga
+    // diagnostik menampilkan token seolah sudah terdaftar di server.
+    try {
+      await api.post('/api/notifications/register-token', {
+        token,
+        platform: Platform.OS,
+        deviceName: Device.modelName ?? undefined,
+      });
+    } catch {
+      // Fallback ke endpoint legacy; kalau ini juga gagal, lempar supaya
+      // dicatat sebagai gagal sinkronisasi, bukan dianggap berhasil.
+      await api.post('/api/users/push-token', { token });
+    }
+
     // Simpan token secara lokal supaya unregister tidak perlu minta token lagi
     await AsyncStorage.setItem(STORED_PUSH_TOKEN_KEY, token).catch(() => {});
-
-    // Kirim token ke backend multi-device registration
-    await api.post('/api/notifications/register-token', {
-      token,
-      platform: Platform.OS,
-      deviceName: Device.modelName ?? undefined,
-    }).catch(async () => {
-      // Fallback ke endpoint legacy
-      await api.post('/api/users/push-token', { token }).catch(() => {});
-    });
+    await writePushTokenSync({ token, syncedAt: Date.now(), lastAttemptAt: Date.now(), ok: true });
 
     console.log('[PushNotif] Token terdaftar dan disinkronkan:', token.slice(0, 40) + '...');
     return token;
   } catch (err) {
+    await writePushTokenSync({ lastAttemptAt: Date.now(), ok: false });
     console.warn('[PushNotif] Gagal sinkronisasi token:', err);
     return undefined;
   }
@@ -360,6 +394,32 @@ export function usePushNotifications() {
       if (token) setExpoPushToken(token);
     });
   }, [isAuthenticated, userId]);
+
+  // Retry sinkronisasi token saat app kembali foreground: kalau sync saat
+  // login gagal sekali (offline / 429 / 401), sebelumnya tidak pernah
+  // dicoba lagi sampai login berikutnya — padahal tanpa token terdaftar
+  // di server, push tidak dikirim saat APK ditutup. Di sini TIDAK minta
+  // izin ulang (supaya tidak muncul prompt berulang), hanya retry bila
+  // izin sudah granted dan token belum terdaftar / sudah basi > 24 jam.
+  // Throttle 60 detik supaya foreground berulang tidak spam percobaan.
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState !== 'active' || !isAuthenticated) return;
+      (async () => {
+        const { status } = await Notifications.getPermissionsAsync();
+        if (status !== 'granted') return;
+        const sync = await readPushTokenSync();
+        const stored = (await AsyncStorage.getItem(STORED_PUSH_TOKEN_KEY)) ?? '';
+        const stale = !sync.syncedAt || Date.now() - sync.syncedAt > 24 * 60 * 60 * 1000;
+        if (stored && sync.ok === true && !stale) return;
+        if (Date.now() - lastTokenSyncAttemptAt < 60_000) return;
+        lastTokenSyncAttemptAt = Date.now();
+        const token = await syncPushTokenToServer();
+        if (token) setExpoPushToken(token);
+      })().catch(() => {});
+    });
+    return () => sub.remove();
+  }, [isAuthenticated]);
 
   useEffect(() => {
     // 2. Listener: notifikasi diterima saat app FOREGROUND

@@ -482,12 +482,14 @@ const styles = StyleSheet.create({
   resultCount: { fontSize: FontSize.xs, color: Colors.textTertiary, paddingHorizontal: 12, paddingVertical: 8 },
   // Tabel — disalin dari TransactionHistoryScreen (zebra, sel 12px).
   tableContainer: { flex: 1 },
-  listContent: { paddingBottom: Spacing.xl },
+  // 96 = tinggi FAB 56 + bottom 24 + ruang 16, supaya baris terakhir
+  // bisa digulir keluar dari balik FAB.
+  listContent: { paddingBottom: 96 },
   tableHeader: {
     flexDirection: 'row',
     backgroundColor: Colors.surface,
     paddingVertical: 12,
-    paddingHorizontal: 12,
+    paddingHorizontal: 10,
     borderBottomWidth: 1,
     borderColor: Colors.border,
     alignItems: 'center',
@@ -502,16 +504,16 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     paddingVertical: 14,
-    paddingHorizontal: 12,
+    paddingHorizontal: 10,
     backgroundColor: Colors.background,
     borderBottomWidth: 1,
     borderColor: Colors.border + '80',
   },
   tableRowEven: { backgroundColor: Colors.surface },
   tableCell: { fontSize: 12, color: Colors.textPrimary },
-  colName: { flex: 2.4 },
-  colType: { flex: 1.1 },
-  colPhone: { flex: 1.6 },
+  colName: { flex: 2.2 },
+  colType: { flex: 1.0 },
+  colPhone: { flex: 1.8 },
   nameText: { fontWeight: FontWeight.bold },
   typeCellWrap: { alignItems: 'center', justifyContent: 'center' },
   typeBadgeSm: {

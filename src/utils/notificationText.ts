@@ -69,6 +69,7 @@ export function normalizeNotificationData(raw: unknown): Record<string, any> {
 export function deriveDedupKey(
   data: Record<string, any> | undefined,
   explicit?: string,
+  body?: unknown,
 ): string | undefined {
   if (explicit && typeof explicit === 'string' && explicit.trim() !== '') return explicit;
   const params = (data?.params ?? {}) as Record<string, any>;
@@ -83,7 +84,39 @@ export function deriveDedupKey(
   if (type === 'LOW_STOCK' && typeof params.productName === 'string' && params.productName) {
     return `low-stock-name-${params.productName}`;
   }
+  // FIX (Des 2026): body bisa berisi JSON mentah payload push lama
+  // {"id":"...","type":"NEW_ORDER","params":{"saleId":"...","invoiceNumber":"..."}}
+  // yang tidak pernah dilihat deriveDedupKey sebelumnya — baris server itu
+  // dapat dedupKey undefined dan lolos sebagai duplikat. Parse body dan
+  // turunkan kunci yang sama dari params di dalamnya.
+  const parsed = tryParseJsonObject(body);
+  if (parsed) {
+    const bodyParams = (
+      parsed.params && typeof parsed.params === 'object' && !Array.isArray(parsed.params)
+        ? parsed.params
+        : parsed
+    ) as Record<string, any>;
+    if (typeof bodyParams.saleId === 'string' && bodyParams.saleId) return `sale-${bodyParams.saleId}`;
+    if (typeof bodyParams.doId === 'string' && bodyParams.doId) {
+      return `do-${bodyParams.doId}-${String(parsed.type ?? data?.type ?? '')}`;
+    }
+    if (typeof bodyParams.productId === 'string' && bodyParams.productId) {
+      return `low-stock-${bodyParams.productId}`;
+    }
+  }
   return undefined;
+}
+
+/**
+ * Ambil nomor invoice (mis. INV-20261203-0001) dari teks apa pun — body
+ * bersih ("Invoice #INV-...") maupun body JSON mentah payload push lama
+ * ("...\"invoiceNumber\":\"INV-...\""). Dipakai sebagai kunci dedup
+ * cadangan saat dedupKey tidak tersedia. Non-string / tidak cocok -> null.
+ */
+export function extractInvoiceNumber(text: unknown): string | null {
+  if (typeof text !== 'string') return null;
+  const match = text.match(/(INV-[A-Za-z0-9-]+)/);
+  return match ? match[1] : null;
 }
 
 /**

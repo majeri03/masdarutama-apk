@@ -40,7 +40,7 @@ TaskManager.defineTask(BACKGROUND_NOTIFICATION_TASK, async ({ data, error }) => 
     // Simpan ke AsyncStorage — aman diakses di headless mode
     const raw = await AsyncStorage.getItem(PENDING_NOTIF_KEY);
     const existing = raw ? JSON.parse(raw) : [];
-    existing.unshift({
+    const entry = {
       // Pakai ID server kalau ada (dari payload backend) supaya drain nanti
       // bisa dedup dengan baris server — dulu selalu ID acak baru.
       id: (notifData && typeof notifData.id === 'string' ? notifData.id : Date.now().toString() + Math.random().toString(36).slice(2, 7)),
@@ -48,7 +48,18 @@ TaskManager.defineTask(BACKGROUND_NOTIFICATION_TASK, async ({ data, error }) => 
       body,
       data: notifData,
       date: new Date().toISOString(),
+    };
+    // Dedup antrean: lewati push yang sama yang terkirim ulang (redelivery FCM).
+    // ID acak (tanpa ID server) tidak bisa diandalkan sebagai kunci, jadi
+    // bandingkan juga title + body yang persis sama.
+    const isDuplicate = existing.some((e) => {
+      if (e?.id && entry.id && e.id === entry.id) return true;
+      if (e?.title === entry.title && e?.body === entry.body) return true;
+      return false;
     });
+    if (!isDuplicate) {
+      existing.unshift(entry);
+    }
     // Simpan max 50 notifikasi pending
     await AsyncStorage.setItem(PENDING_NOTIF_KEY, JSON.stringify(existing.slice(0, 50)));
     console.log('[BG-Notif] Notifikasi disimpan ke pending queue:', title);
