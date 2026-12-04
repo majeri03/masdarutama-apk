@@ -352,18 +352,18 @@ export const PointsScreen: React.FC = () => {
           {/* Ringkasan total — mengikuti filter yang aktif (label + angka saja) */}
           <View style={styles.summaryRow}>
             <View style={styles.summaryBox}>
-              <Text style={styles.summaryLabel}>Customer</Text>
-              <Text style={styles.summaryValue}>{totals.count}</Text>
+              <Text style={styles.summaryLabel} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>Customer</Text>
+              <Text style={styles.summaryValue} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>{totals.count}</Text>
             </View>
             <View style={styles.summaryBox}>
-              <Text style={styles.summaryLabel}>Total Poin</Text>
-              <Text style={[styles.summaryValue, { fontSize: FontSize.sm, color: ACCENT }]}>
+              <Text style={styles.summaryLabel} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>Total Poin</Text>
+              <Text style={[styles.summaryValue, { fontSize: FontSize.sm, color: ACCENT }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>
                 {formatPlain(totals.totalPoints)}
               </Text>
             </View>
             <View style={styles.summaryBox}>
-              <Text style={styles.summaryLabel}>Total Belanja</Text>
-              <Text style={[styles.summaryValue, { fontSize: FontSize.sm }]}>{formatCurrency(totals.totalBelanja)}</Text>
+              <Text style={styles.summaryLabel} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>Total Belanja</Text>
+              <Text style={[styles.summaryValue, { fontSize: FontSize.sm }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>{formatCurrency(totals.totalBelanja)}</Text>
             </View>
           </View>
 
@@ -402,9 +402,9 @@ export const PointsScreen: React.FC = () => {
 
           {/* Kepala tabel — sama seperti History */}
           <View style={styles.tableHeader}>
-            <Text style={[styles.tableHeaderText, styles.colName]}>Customer</Text>
-            <Text style={[styles.tableHeaderText, styles.colMoney, { textAlign: 'right' }]}>Belanja (Rp)</Text>
-            <Text style={[styles.tableHeaderText, styles.colPoints, { textAlign: 'right' }]}>Poin</Text>
+            <Text style={[styles.tableHeaderText, styles.colName]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75}>Customer</Text>
+            <Text style={[styles.tableHeaderText, styles.colMoney, { textAlign: 'right' }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75}>Belanja (Rp)</Text>
+            <Text style={[styles.tableHeaderText, styles.colPoints, { textAlign: 'right' }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75}>Poin</Text>
           </View>
 
           <FlatList
@@ -548,7 +548,7 @@ const styles = StyleSheet.create({
   // Ringkasan total (3 kotak, label + angka saja).
   summaryRow: { flexDirection: 'row', gap: 8, paddingHorizontal: 12, paddingTop: 12, paddingBottom: 4 },
   summaryBox: {
-    flex: 1, backgroundColor: Colors.surface, borderRadius: BorderRadius.md,
+    flex: 1, minWidth: 0, backgroundColor: Colors.surface, borderRadius: BorderRadius.md,
     padding: 10, borderWidth: 1, borderColor: 'rgba(0,0,0,0.06)',
   },
   summaryLabel: { fontSize: FontSize.xs, color: Colors.textTertiary, textTransform: 'uppercase', letterSpacing: 0.5 },
