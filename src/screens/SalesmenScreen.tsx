@@ -543,25 +543,25 @@ export const SalesmenScreen: React.FC = () => {
           {/* Ringkasan total — mengikuti filter yang aktif (label + angka saja) */}
           <View style={styles.summaryRow}>
             <View style={styles.summaryBox}>
-              <Text style={styles.summaryLabel}>Aktif</Text>
-              <Text style={styles.summaryValue}>{totals.activeCount}/{totals.count}</Text>
+              <Text style={styles.summaryLabel} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>Aktif</Text>
+              <Text style={styles.summaryValue} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>{totals.activeCount}/{totals.count}</Text>
             </View>
             <View style={styles.summaryBox}>
-              <Text style={styles.summaryLabel}>Total Penjualan</Text>
-              <Text style={[styles.summaryValue, { fontSize: FontSize.sm }]}>{formatCurrency(totals.totalSales)}</Text>
+              <Text style={styles.summaryLabel} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>Total Penjualan</Text>
+              <Text style={[styles.summaryValue, { fontSize: FontSize.sm }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>{formatCurrency(totals.totalSales)}</Text>
             </View>
             <View style={styles.summaryBox}>
-              <Text style={styles.summaryLabel}>Total Fee</Text>
-              <Text style={[styles.summaryValue, { fontSize: FontSize.sm, color: ACCENT }]}>{formatCurrency(totals.totalFee)}</Text>
+              <Text style={styles.summaryLabel} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>Total Fee</Text>
+              <Text style={[styles.summaryValue, { fontSize: FontSize.sm, color: ACCENT }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>{formatCurrency(totals.totalFee)}</Text>
             </View>
           </View>
 
           {/* Kepala tabel — sama seperti History */}
           <View style={styles.tableHeader}>
-            <Text style={[styles.tableHeaderText, styles.colName]}>Salesman</Text>
-            <Text style={[styles.tableHeaderText, styles.colTrx, { textAlign: 'right' }]}>Trx</Text>
-            <Text style={[styles.tableHeaderText, styles.colMoney, { textAlign: 'right' }]}>Penjualan (Rp)</Text>
-            <Text style={[styles.tableHeaderText, styles.colMoney, { textAlign: 'right' }]}>Fee (Rp)</Text>
+            <Text style={[styles.tableHeaderText, styles.colName]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75}>Salesman</Text>
+            <Text style={[styles.tableHeaderText, styles.colTrx, { textAlign: 'right' }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75}>Trx</Text>
+            <Text style={[styles.tableHeaderText, styles.colMoney, { textAlign: 'right' }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75}>Penjualan (Rp)</Text>
+            <Text style={[styles.tableHeaderText, styles.colMoney, { textAlign: 'right' }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75}>Fee (Rp)</Text>
           </View>
 
           <FlatList
@@ -844,7 +844,7 @@ const styles = StyleSheet.create({
   // Ringkasan total (3 kotak, label + angka saja).
   summaryRow: { flexDirection: 'row', gap: 8, paddingHorizontal: 12, paddingTop: 12, paddingBottom: 4 },
   summaryBox: {
-    flex: 1, backgroundColor: Colors.surface, borderRadius: BorderRadius.md,
+    flex: 1, minWidth: 0, backgroundColor: Colors.surface, borderRadius: BorderRadius.md,
     padding: 10, borderWidth: 1, borderColor: 'rgba(0,0,0,0.06)',
   },
   summaryLabel: { fontSize: FontSize.xs, color: Colors.textTertiary, textTransform: 'uppercase', letterSpacing: 0.5 },
@@ -889,12 +889,12 @@ const styles = StyleSheet.create({
   resultCount: { fontSize: FontSize.xs, color: Colors.textTertiary, paddingHorizontal: 12, paddingVertical: 8 },
   // Tabel — disalin dari TransactionHistoryScreen (zebra, sel 12px).
   tableContainer: { flex: 1 },
-  listContent: { paddingBottom: Spacing.xl },
+  listContent: { paddingBottom: 96 }, // 96 = tinggi FAB 56 + bottom 24 + ruang 16
   tableHeader: {
     flexDirection: 'row',
     backgroundColor: Colors.surface,
     paddingVertical: 12,
-    paddingHorizontal: 12,
+    paddingHorizontal: 10,
     borderBottomWidth: 1,
     borderColor: Colors.border,
     alignItems: 'center',
@@ -909,7 +909,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     paddingVertical: 14,
-    paddingHorizontal: 12,
+    paddingHorizontal: 10,
     backgroundColor: Colors.background,
     borderBottomWidth: 1,
     borderColor: Colors.border + '80',
@@ -922,9 +922,9 @@ const styles = StyleSheet.create({
     borderColor: Colors.border,
   },
   footerCell: { fontSize: 12, fontWeight: FontWeight.bold, color: Colors.textPrimary },
-  colName: { flex: 2.2 },
-  colTrx: { flex: 0.55, textAlign: 'right' },
-  colMoney: { flex: 1.35, textAlign: 'right' },
+  colName: { flex: 1.9 },
+  colTrx: { flex: 0.5, textAlign: 'right' },
+  colMoney: { flex: 1.5, textAlign: 'right' },
   nameCell: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingRight: 4 },
   statusDot: { width: 8, height: 8, borderRadius: 4 },
   nameText: { flex: 1, fontSize: 12, fontWeight: FontWeight.bold, color: ACCENT },
