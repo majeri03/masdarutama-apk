@@ -127,7 +127,7 @@ export const NotificationCenterScreen: React.FC = () => {
       Alert.alert(
         res.ok ? 'Tes Terkirim' : 'Tes Gagal',
         res.ok
-          ? `Banner tes sudah dijadwalkan.\n\nIzin: ${status.permission}\nToken: ${status.tokenPreview}\n\nKalau banner tidak muncul juga, cek channel notifikasi & mode Jangan Ganggu di HP.`
+          ? `Banner tes sudah dijadwalkan.\n\nIzin: ${status.permission}\nToken: ${status.tokenPreview}\nTerdaftar di server: ${status.synced ? 'Ya' : 'Belum — token mungkin belum tersimpan di server, coba tutup-buka aplikasi lalu tes lagi.'}\n\nKalau banner tidak muncul juga, cek channel notifikasi & mode Jangan Ganggu di HP.`
           : (res.reason ?? 'Izin notifikasi ditolak.'),
       );
     } catch (e) {
