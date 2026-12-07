@@ -27,7 +27,6 @@ export const LoginScreen: React.FC = () => {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [isBiometricSupported, setIsBiometricSupported] = useState(false);
-  const [hasSavedCredentials, setHasSavedCredentials] = useState(false);
   const [logoUrl, setLogoUrl] = useState<string | null>(null);
   const [logoFailed, setLogoFailed] = useState(false);
   const [storeName, setStoreName] = useState('TB Masdar Utama');
@@ -65,22 +64,17 @@ export const LoginScreen: React.FC = () => {
       const isEnrolled = await isEnrolledAsync();
       setIsBiometricSupported(hasHardware && isEnrolled);
 
+      // APK-SEC-01 (audit 7 Des 2026): password TIDAK PERNAH lagi disimpan
+      // atau dibaca dari perangkat. Yang boleh diisi otomatis hanya email
+      // (bukan rahasia). Biometrik tidak lagi diprompt otomatis saat layar
+      // dimuat — hanya lewat tombol, dan hanya sebagai konfirmasi atas
+      // email+password yang sudah diketik pengguna (bukan login otomatis
+      // dari kredensial tersimpan). Perangkat dengan kredensial lama
+      // (saved_password) akan dibersihkan saat login/logout berikutnya.
       const SecureStore = require('expo-secure-store');
       const savedEmail = await SecureStore.getItemAsync('saved_email');
-      const savedPassword = await SecureStore.getItemAsync('saved_password');
-      const savedRemember = await SecureStore.getItemAsync('saved_remember');
-
-      if (savedRemember === 'true' && savedEmail && savedPassword) {
+      if (savedEmail) {
         setEmail(savedEmail);
-        setPassword(savedPassword);
-        setHasSavedCredentials(true);
-
-        // Auto-trigger biometric prompt
-        if (hasHardware && isEnrolled) {
-          setTimeout(() => {
-            triggerBiometricAuth(savedEmail, savedPassword);
-          }, 300);
-        }
       }
     } catch (e) {
       console.warn('[BIOMETRICS] Initialization error:', e);
@@ -132,10 +126,14 @@ export const LoginScreen: React.FC = () => {
     setIsUnverified(false);
     const result = await login(cleanEmail, password);
     if (result.success) {
+      // APK-SEC-01: JANGAN simpan password. Simpan hanya email (bukan
+      // rahasia) supaya bisa diisi otomatis di kunjungan berikut, dan
+      // HAPUS kredensial lama (saved_password / saved_remember) yang
+      // mungkin masih tersimpan di perangkat dari versi lama.
       const SecureStore = require('expo-secure-store');
       await SecureStore.setItemAsync('saved_email', cleanEmail);
-      await SecureStore.setItemAsync('saved_password', password);
-      await SecureStore.setItemAsync('saved_remember', 'true');
+      await SecureStore.deleteItemAsync('saved_password').catch(() => {});
+      await SecureStore.deleteItemAsync('saved_remember').catch(() => {});
     } else {
       // FIX (24 Nov 2026, APK OTP): kode "unverified" dari backend
       // (POST /api/auth/login, 403) berarti password BENAR tapi akun
@@ -246,8 +244,11 @@ export const LoginScreen: React.FC = () => {
                   </View>
                 </View>
 
-                {/* Biometric Option Row */}
-                {isBiometricSupported && hasSavedCredentials && (
+                {/* Biometric Option Row — APK-SEC-01: hanya aksi pengguna
+                    (tidak auto-prompt), dan hanya sebagai konfirmasi atas
+                    email+password yang sudah diketik — bukan login otomatis
+                    dari kredensial tersimpan (password tidak lagi disimpan). */}
+                {isBiometricSupported && email.trim() && password && (
                   <View style={styles.optionsRow}>
                     <View style={{ flex: 1 }} />
                     <TouchableOpacity
@@ -447,8 +448,8 @@ const styles = StyleSheet.create({
     width: '100%',
   },
   // WS-6: DIHAPUS — style checkboxWrapper & checkboxLabel tidak pernah
-  // dipakai (checkbox "ingat saya" sudah tidak ada; ingat login diatur
-  // otomatis lewat SecureStore 'saved_remember').
+  // dipakai. APK-SEC-01: tidak ada lagi checkbox "ingat saya" otomatis —
+  // password tidak pernah disimpan; hanya email yang diisi otomatis.
   biometricBtn: {
     flexDirection: 'row',
     alignItems: 'center',

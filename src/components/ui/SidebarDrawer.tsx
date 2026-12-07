@@ -119,12 +119,23 @@ export const SidebarDrawer: React.FC = () => {
     // yang tidak ditugaskan hanya melihat empty state penugasan.
     { name: 'FleetTracking', label: 'Tracking Armada', icon: 'car-outline', minRole: 'KASIR' },
     { name: 'StockOpname', label: 'Stock Opname', icon: 'clipboard-outline', pageKey: 'stock_opname' },
-    { name: 'Delivery', label: 'Surat Jalan & Pengiriman', icon: 'paper-plane-outline' },
+    // APK-SEC-03 (audit 7 Des 2026): rute-rute ini sebelumnya TANPA
+    // pageKey/minRole sehingga `filteredRoutes` mengembalikan `true`
+    // untuk semua role. Tidak ada pageKey 'delivery'/'debt'/'customers'/
+    // 'device_settings' di matriks backend (PAGE_KEYS hanya berisi
+    // pos/reports_settings/po/invoice_layout/stock_opname), jadi
+    // memakai pageKey palsu akan MENYEMBUNYIKAN menu dari KASIR begitu
+    // server mengembalikan matriks asli. Gerbangnya lantai role KASIR:
+    // membaca Surat Jalan/Utang/Pelanggan BOLEH untuk KASIR (keputusan
+    // pemilik 22 Nov 2026, H6); aksi tulis di dalam tiap layar sudah
+    // dijaga isAdmin() + server (403). Pengaturan Perangkat hanya
+    // konfigurasi perangkat lokal (printer/Bluetooth), bukan data toko.
+    { name: 'Delivery', label: 'Surat Jalan & Pengiriman', icon: 'paper-plane-outline', minRole: 'KASIR' },
     { name: 'Purchase', label: 'Purchase Order (PO)', icon: 'cart-outline', pageKey: 'po' },
-    { name: 'Debt', label: 'Manajemen Utang & Piutang', icon: 'journal-outline' },
+    { name: 'Debt', label: 'Manajemen Utang & Piutang', icon: 'journal-outline', minRole: 'KASIR' },
     { name: 'InvoiceLayout', label: 'Desain & Layout Invoice', icon: 'color-palette-outline', pageKey: 'invoice_layout' },
-    { name: 'DeviceSettings', label: 'Pengaturan Perangkat & Printer', icon: 'print-outline' },
-    { name: 'Customers', label: 'Pelanggan', icon: 'people-outline' },
+    { name: 'DeviceSettings', label: 'Pengaturan Perangkat & Printer', icon: 'print-outline', minRole: 'KASIR' },
+    { name: 'Customers', label: 'Pelanggan', icon: 'people-outline', minRole: 'KASIR' },
     // Pisah Sales & Poin (24 Nov 2026): dulunya hanya tab di Pengaturan web.
     // KASIR+ boleh baca; tulis tetap SUPER_ADMIN saja (dicek di layar +
     // server). Tanpa pageKey — lihat komentar minRole di atas.
@@ -141,7 +152,10 @@ export const SidebarDrawer: React.FC = () => {
     if (route.pageKey) {
       return allowedPages.includes(route.pageKey);
     }
-    return true;
+    // APK-SEC-03: fail-closed — rute tanpa minRole/pageKey TIDAK
+    // ditampilkan (dulu `return true`). Setiap menu baru wajib diberi
+    // gerbang eksplisit di atas.
+    return false;
   });
 
   if (!isOpen) return null;

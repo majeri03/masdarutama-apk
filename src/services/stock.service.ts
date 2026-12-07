@@ -3,6 +3,7 @@
  */
 import api from './api';
 import { API_ENDPOINTS } from '../constants/api';
+import { getCompletedResponse, rememberCompletedResponse } from '../utils/idempotency';
 import type { ApiResponse } from '../types';
 
 export interface StockAdjustmentPayload {
@@ -12,6 +13,8 @@ export interface StockAdjustmentPayload {
   notes: string;
   referenceType?: string;
   referenceId?: string;
+  // APK-LOG-01: lihat sales.service.ts — satu kunci per niat opname.
+  idempotencyKey?: string;
 }
 
 export interface StockMovement {
@@ -119,7 +122,20 @@ export const stockService = {
    */
   async createAdjustment(payload: StockAdjustmentPayload): Promise<ApiResponse<any>> {
     try {
-      const response = await api.post<ApiResponse<any>>('/api/stocks', payload);
+      // APK-LOG-01: replay hasil sukses untuk kunci yang sama.
+      const key = payload.idempotencyKey;
+      if (key) {
+        const cached = getCompletedResponse<ApiResponse<any>>(key);
+        if (cached) return cached;
+      }
+      const response = await api.post<ApiResponse<any>>(
+        '/api/stocks',
+        payload,
+        key ? { headers: { 'Idempotency-Key': key } } : undefined,
+      );
+      if (key && response.data?.success) {
+        rememberCompletedResponse(key, response.data);
+      }
       return response.data;
     } catch (error: any) {
       return {

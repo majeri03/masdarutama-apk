@@ -18,7 +18,9 @@ const PAYMENT_LABEL: Record<string, string> = {
 
 // WS-6: teks dari database (nama toko/produk/pelanggan) tidak boleh ditempel
 // mentah ke HTML invoice — sama seperti web (src/lib/utils/invoice-printer.ts).
-const escapeHtml = (s: unknown): string =>
+// APK-SEC-04: diekspor supaya FleetTrackingScreen bisa memakai escape yang
+// sama untuk popup peta (jangan duplikasi fungsi escape di dua tempat).
+export const escapeHtml = (s: unknown): string =>
   String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' } as Record<string, string>)[c]);
 
 export const getStoreSettings = async () => {

@@ -27,6 +27,7 @@ import { useAuthStore } from '../stores/auth.store';
 import { useDebouncedValue } from '../utils/debounce';
 import { toLocalDateString } from '../utils/dates';
 import { AppToast } from '../utils/toast';
+import { isFractionalForDiscreteUnit } from '../utils/units';
 import type { Supplier, Product } from '../types';
 
 interface PurchaseItem {
@@ -269,6 +270,12 @@ export const PurchaseScreen: React.FC = () => {
 
     const qtyVal = Number(quantity);
     const priceVal = Number(purchasePrice);
+    // APK-LOW-07: tolak pecahan untuk satuan diskrit (sak, pcs, ...).
+    // Satuan kontinu / tidak dikenal tetap lolos (fail-open).
+    if (isFractionalForDiscreteUnit(qtyVal, unit.unit?.name)) {
+      AppToast.error('Peringatan', `Kuantitas untuk satuan ${unit.unit?.name} harus bilangan bulat (mis. 1, bukan 1,5).`);
+      return;
+    }
     // QA fix M-40 (lanjutan): diskon baris tidak boleh melebihi nilai baris.
     const discVal = Math.max(0, Math.min(Number(itemDiscount || 0), qtyVal * priceVal));
     const itemSubtotal = qtyVal * priceVal - discVal;

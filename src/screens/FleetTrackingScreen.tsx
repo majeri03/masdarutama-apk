@@ -31,6 +31,7 @@ import { Colors, Spacing, FontSize, FontWeight, BorderRadius, Shadow } from '../
 import { GlassCard } from '../components/ui';
 import api from '../services/api';
 import { AppToast } from '../utils/toast';
+import { escapeHtml } from '../utils/invoicePdf';
 import { useAuthStore } from '../stores/auth.store';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
@@ -115,7 +116,26 @@ const VEHICLE_TYPE_ICONS: Record<string, string> = {
   OTHER: 'car-outline',
 };
 
-const buildMapHtml = (vehicles: FleetVehicle[], centerLat = -5.134, centerLng = 119.412) => `
+const buildMapHtml = (vehicles: FleetVehicle[], centerLat = -5.134, centerLng = 119.412) => {
+  // APK-SEC-04 (audit 7 Des 2026): JANGAN sisipkan data kendaraan mentah
+  // ke <script>. (1) Semua field teks di-escape dulu (nama sopir / plat /
+  // merek / alamat datang dari input manusia dan dirangkai ke innerHTML
+  // popup Leaflet). (2) JSON hasil stringify di-escape `<` menjadi
+  // `\u003c` supaya nilai berisi `</script>` tidak bisa memutus blok
+  // script. Angka (lat/lng) tidak perlu di-escape.
+  const safeVehicles = vehicles.map((v) => ({
+    ...v,
+    plateNumber: escapeHtml(v.plateNumber),
+    vehicleType: escapeHtml(v.vehicleType),
+    brand: v.brand ? escapeHtml(v.brand) : v.brand,
+    driverName: escapeHtml(v.driverName),
+    driverPhone: v.driverPhone ? escapeHtml(v.driverPhone) : v.driverPhone,
+    lastLocation: v.lastLocation
+      ? { ...v.lastLocation, address: v.lastLocation.address ? escapeHtml(v.lastLocation.address) : v.lastLocation.address }
+      : v.lastLocation,
+  }));
+  const vehiclesJson = JSON.stringify(safeVehicles).replace(/</g, '\\u003c');
+  return `
 <!DOCTYPE html>
 <html>
 <head>
@@ -167,7 +187,7 @@ const buildMapHtml = (vehicles: FleetVehicle[], centerLat = -5.134, centerLng = 
       maxZoom: 19,
     }).addTo(map);
 
-    var vehicles = ${JSON.stringify(vehicles)};
+    var vehicles = ${vehiclesJson};
     var markers = {};
 
     function getStatusColor(status) {
@@ -233,6 +253,7 @@ const buildMapHtml = (vehicles: FleetVehicle[], centerLat = -5.134, centerLng = 
 </body>
 </html>
 `;
+};
 
 const VehicleFormModal: React.FC<{
   visible: boolean;

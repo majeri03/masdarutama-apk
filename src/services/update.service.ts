@@ -267,6 +267,27 @@ export async function downloadApk(
     const finalUrl = await resolveDirectDownloadUrl(apkUrl);
     console.log('[UpdateService] Memulai download APK dari:', finalUrl);
 
+    // APK-LOW-09: batas ukuran APK 150 MB (APK asli hanya puluhan MB).
+    // Manifest jahat / link salah tidak boleh menghabiskan storage.
+    // (1) Best-effort: cek Content-Length sebelum download — kalau
+    // header tidak ada, lanjut (fail-open ke cek pasca-download).
+    // (2) Otoritatif: cek ukuran file hasil download sebelum install.
+    const MAX_APK_BYTES = 150 * 1024 * 1024;
+    try {
+      const head = await fetch(finalUrl, { method: 'HEAD' });
+      const len = Number(head.headers.get('content-length') || 0);
+      if (len > MAX_APK_BYTES) {
+        Alert.alert(
+          'Update Ditolak',
+          `Ukuran APK (${Math.round(len / 1024 / 1024)} MB) melebihi batas 150 MB. Update dibatalkan.`,
+        );
+        return null;
+      }
+    } catch {
+      // HEAD gagal / tanpa Content-Length — lanjut, cek pasca-download
+      // yang tetap berlaku.
+    }
+
     const downloadResumable = FileSystem.createDownloadResumable(
       finalUrl,
       apkPath,
@@ -296,6 +317,17 @@ export async function downloadApk(
           'Download Tidak Lengkap',
           'File APK yang diunduh tidak valid. Pastikan link Google Drive diset publik dan coba lagi.',
         );
+        return null;
+      }
+      // APK-LOW-09: tolak file melebihi 150 MB (cek otoritatif — hapus
+      // file-nya, jangan pernah dipasang).
+      if (info.exists && info.size > MAX_APK_BYTES) {
+        console.error('[UpdateService] File APK terlalu besar:', info.size);
+        Alert.alert(
+          'Update Ditolak',
+          `Ukuran APK (${Math.round(info.size / 1024 / 1024)} MB) melebihi batas 150 MB. File dihapus dan update dibatalkan.`,
+        );
+        await FileSystem.deleteAsync(result.uri, { idempotent: true }).catch(() => {});
         return null;
       }
       // Verifikasi SHA-256 (Nov 2026): hash tidak cocok = file BUKAN APK yang

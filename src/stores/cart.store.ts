@@ -1,7 +1,14 @@
 /**
  * Cart Store - Zustand state for POS cart management
+ *
+ * APK-LOG-02 (audit 7 Des 2026): store ini di-persist ke AsyncStorage
+ * (pola yang sama dengan notification.store.ts) supaya keranjang aktif
+ * & held cart selamat dari app mati/crash/restart. Dibersihkan hanya
+ * setelah checkout sukses (POSScreen memanggil clearCart()).
  */
 import { create } from 'zustand';
+import { persist, createJSONStorage } from 'zustand/middleware';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { CartItem, Product, CartCalculation } from '../types';
 
 export interface HeldCart {
@@ -37,7 +44,9 @@ interface CartState {
   removeHeldCart: (heldCartId: string) => void;
 }
 
-export const useCartStore = create<CartState>((set, get) => ({
+export const useCartStore = create<CartState>()(
+  persist(
+    (set, get) => ({
   items: [],
   selectedCustomerId: null,
   discount: 0,
@@ -249,4 +258,20 @@ export const useCartStore = create<CartState>((set, get) => ({
       heldCarts: get().heldCarts.filter((hc) => hc.id !== heldCartId),
     });
   },
-}));
+    }),
+    {
+      name: 'cart-store-storage-v1',
+      storage: createJSONStorage(() => AsyncStorage),
+      // Hanya data yang dipersist; fungsi (actions) & hasil hitung
+      // tidak ikut tersimpan.
+      partialize: (state) => ({
+        items: state.items,
+        selectedCustomerId: state.selectedCustomerId,
+        discount: state.discount,
+        notes: state.notes,
+        tax: state.tax,
+        heldCarts: state.heldCarts,
+      }),
+    },
+  ),
+);

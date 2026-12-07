@@ -23,6 +23,7 @@ import { masterService } from '../services/master.service';
 import { useSidebarStore } from '../stores/sidebar.store';
 import { useAuthStore } from '../stores/auth.store';
 import { useDebouncedValue } from '../utils/debounce';
+import { generateIdempotencyKey } from '../utils/idempotency';
 import { AppToast } from '../utils/toast';
 
 // Helper WITA Timezone formatting
@@ -98,6 +99,8 @@ export const DebtScreen: React.FC = () => {
   const [payMethod, setPayMethod] = useState<'CASH' | 'TRANSFER' | 'DEBIT_CARD' | 'QRIS'>('CASH');
   const [payNotes, setPayNotes] = useState('');
   const [submittingPayment, setSubmittingPayment] = useState(false);
+  // APK-LOG-01: satu kunci per niat bayar (lihat POSScreen).
+  const payKeyRef = useRef<string | null>(null);
 
   // Detail Modal (pola tabel TransactionHistoryScreen, Nov 2026): baris
   // tabel hanya menampilkan info paling penting; semua info lengkap ada
@@ -295,6 +298,9 @@ export const DebtScreen: React.FC = () => {
 
     setSubmittingPayment(true);
     try {
+      if (!payKeyRef.current) {
+        payKeyRef.current = generateIdempotencyKey();
+      }
       const payload: DebtPaymentPayload = {
         type: activeTab,
         debtId: selectedDebt.id,
@@ -302,10 +308,12 @@ export const DebtScreen: React.FC = () => {
         paymentMethod: payMethod,
         paymentDate: new Date().toISOString(), // Standard UTC, backend will format WITA or use directly
         notes: payNotes || `Cicilan via Mobile App: ${PAYMENT_LABEL[payMethod]}`,
+        idempotencyKey: payKeyRef.current,
       };
 
       const res = await debtService.payDebt(payload);
       if (res.success) {
+        payKeyRef.current = null;
         Alert.alert('Sukses', `Pembayaran sebesar Rp ${amountNum.toLocaleString('id-ID')} berhasil dicatat!`);
         setShowPayModal(false);
         fetchDebts();

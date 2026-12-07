@@ -95,3 +95,10 @@ export const SECURE_STORE_KEYS = {
   USER_DATA: 'user_data',
   CSRF_TOKEN: 'csrf_token',
 } as const;
+
+// APK-SEC-06 (audit 7 Des 2026): antrean notifikasi yang masuk saat app
+// mati. SATU definisi kunci ini dipakai App.tsx (drain), auth.store
+// (hapus saat logout) dan api.ts (hapus saat 401 paksa logout).
+// index.js memakai string literal yang sama (entry JS, tidak bisa impor
+// konstanta TS di headless mode) — ubah keduanya bila kunci diganti.
+export const PENDING_NOTIF_KEY = 'masdar_pending_notifications';

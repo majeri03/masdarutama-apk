@@ -4,6 +4,7 @@
 import api from './api';
 import { API_ENDPOINTS } from '../constants/api';
 import { toDayStartISO, toDayEndISO } from '../utils/dates';
+import { getCompletedResponse, rememberCompletedResponse } from '../utils/idempotency';
 import type { ApiResponse, Sale, PaymentMethod, Salesman, SalesmanDetail, SalesmanFeeSetting } from '../types';
 
 export interface CheckoutPayload {
@@ -28,6 +29,11 @@ export interface CheckoutPayload {
   paidAmount: number;
   changeAmount: number;  // ← KRITIS: paidAmount - grandTotal (min 0)
   notes?: string;
+  // APK-LOG-01: kunci idempotency niat checkout ini (satu kunci per
+  // transaksi; dipakai ulang saat retry, dibersihkan pemanggil setelah
+  // sukses). Dikirim sebagai header + body; server web saat ini
+  // mengabaikannya (dedupe server masih Open — lihat fix-log).
+  idempotencyKey?: string;
 }
 
 export interface SaleListResponse {
@@ -43,7 +49,21 @@ export interface SaleListResponse {
 export const salesService = {
   async checkout(payload: CheckoutPayload): Promise<ApiResponse<Sale>> {
     try {
-      const response = await api.post<ApiResponse<Sale>>(API_ENDPOINTS.SALES, payload);
+      // APK-LOG-01: kunci yang sama + sudah sukses = kembalikan hasil
+      // tersimpan, jangan kirim transaksi kedua (retry sesudah timeout).
+      const key = payload.idempotencyKey;
+      if (key) {
+        const cached = getCompletedResponse<ApiResponse<Sale>>(key);
+        if (cached) return cached;
+      }
+      const response = await api.post<ApiResponse<Sale>>(
+        API_ENDPOINTS.SALES,
+        payload,
+        key ? { headers: { 'Idempotency-Key': key } } : undefined,
+      );
+      if (key && response.data?.success) {
+        rememberCompletedResponse(key, response.data);
+      }
       return response.data;
     } catch (error: any) {
       return { success: false, error: error.response?.data?.error || 'Gagal checkout transaksi' };
