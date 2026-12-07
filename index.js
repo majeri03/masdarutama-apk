@@ -40,6 +40,19 @@ TaskManager.defineTask(BACKGROUND_NOTIFICATION_TASK, async ({ data, error }) => 
     // Simpan ke AsyncStorage — aman diakses di headless mode
     const raw = await AsyncStorage.getItem(PENDING_NOTIF_KEY);
     const existing = raw ? JSON.parse(raw) : [];
+    // APK-SEC-06 (audit 7 Des 2026): tandai pemilik entri supaya drain
+    // di App.tsx hanya menampilkan notifikasi milik user yang sedang
+    // login. Dibaca dari SecureStore (user tersimpan); gagal baca =
+    // userId null dan entri dibuang saat drain (fail-closed).
+    let ownerId = null;
+    try {
+      const SecureStore = require('expo-secure-store');
+      const stored = await SecureStore.getItemAsync('user_data');
+      if (stored) {
+        const parsed = JSON.parse(stored);
+        ownerId = parsed?.id || null;
+      }
+    } catch {}
     const entry = {
       // Pakai ID server kalau ada (dari payload backend) supaya drain nanti
       // bisa dedup dengan baris server — dulu selalu ID acak baru.
@@ -48,6 +61,7 @@ TaskManager.defineTask(BACKGROUND_NOTIFICATION_TASK, async ({ data, error }) => 
       body,
       data: notifData,
       date: new Date().toISOString(),
+      userId: ownerId,
     };
     // Dedup antrean: lewati push yang sama yang terkirim ulang (redelivery FCM).
     // ID acak (tanpa ID server) tidak bisa diandalkan sebagai kunci, jadi

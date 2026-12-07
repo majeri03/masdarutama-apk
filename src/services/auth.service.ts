@@ -166,11 +166,18 @@ export const authService = {
 
   /**
    * Logout - clear all stored session data.
+   * APK-SEC-01 (audit 7 Des 2026): hapus juga kredensial lama
+   * (saved_email / saved_password / saved_remember) yang mungkin masih
+   * tersimpan dari versi lama — logout harus benar-benar memutus akses
+   * perangkat, termasuk bila password sudah diganti.
    */
   async logout(): Promise<void> {
     try {
       await SecureStore.deleteItemAsync(SECURE_STORE_KEYS.AUTH_COOKIE);
       await SecureStore.deleteItemAsync(SECURE_STORE_KEYS.USER_DATA);
+      await SecureStore.deleteItemAsync('saved_email').catch(() => {});
+      await SecureStore.deleteItemAsync('saved_password').catch(() => {});
+      await SecureStore.deleteItemAsync('saved_remember').catch(() => {});
     } catch (error) {
       console.warn('[AUTH] Error clearing session:', error);
     }

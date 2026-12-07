@@ -7,6 +7,7 @@ import api from '../services/api';
 import { salesService } from '../services/sales.service';
 import { productService } from '../services/product.service';
 import { AppToast } from '../utils/toast';
+import { useAuthStore } from '../stores/auth.store';
 import { useNavigation, useRoute } from '@react-navigation/native';
 
 interface EditItem {
@@ -35,6 +36,11 @@ export const EditTransactionScreen = () => {
   const navigation = useNavigation<any>();
   const route = useRoute<any>();
   const { saleId } = route.params ?? {};
+  // APK-SEC-03 (audit 7 Des 2026): gerbang role DI LAYAR INI, bukan hanya
+  // di layar pemanggil — edit transaksi adalah tulis, hanya ADMIN+.
+  // Biometrik perangkat bukan gerbang (sidik jari siapa pun yang
+  // terdaftar di HP lolos); server tetap penegak akhir (403 → kembali).
+  const hasMinRole = useAuthStore((state) => state.hasMinRole);
 
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -125,8 +131,13 @@ export const EditTransactionScreen = () => {
   }, [saleId]);
 
   useEffect(() => {
+    if (!hasMinRole('ADMIN')) {
+      AppToast.error('Akses Ditolak', 'Edit transaksi hanya untuk Admin.');
+      navigation.goBack();
+      return;
+    }
     fetchInitialData();
-  }, [fetchInitialData]);
+  }, [fetchInitialData, hasMinRole, navigation]);
 
   const handleAddProduct = (product: any) => {
     const primaryUnit = product.productUnits.find((u: any) => u.isPrimary) || product.productUnits[0];
@@ -252,6 +263,12 @@ export const EditTransactionScreen = () => {
         AppToast.error('Gagal', res.data.error || res.data.message || 'Terjadi kesalahan');
       }
     } catch (e: any) {
+      // APK-SEC-03: server menolak (403) → jangan diam di layar edit.
+      if (e.response?.status === 403) {
+        AppToast.error('Akses Ditolak', 'Anda tidak berhak mengedit transaksi ini.');
+        navigation.goBack();
+        return;
+      }
       const msg = e.response?.data?.error || e.response?.data?.message || 'Terjadi kesalahan saat menyimpan';
       AppToast.error('Error', msg);
     } finally {

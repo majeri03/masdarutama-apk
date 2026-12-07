@@ -58,8 +58,7 @@ import { useDeepLinks } from './src/hooks/useDeepLinks';
 
 import { navigationRef } from './src/utils/navigation';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-
-const PENDING_NOTIF_KEY = 'masdar_pending_notifications';
+import { PENDING_NOTIF_KEY } from './src/constants/api';
 
 const Stack = createNativeStackNavigator();
 const Tab = createBottomTabNavigator();
@@ -152,6 +151,7 @@ const HeaderNotificationButton: React.FC = () => {
 const MainTabNavigator = () => {
   const allowedPages = useAuthStore((state) => state.allowedPages);
   const user = useAuthStore((state) => state.user);
+  const hasMinRole = useAuthStore((state) => state.hasMinRole);
 
   const isAllowed = (pageKey: string) => {
     if (user?.role === 'SUPER_ADMIN') return true;
@@ -237,20 +237,31 @@ const MainTabNavigator = () => {
           }}
         />
       )}
-      <Tab.Screen
-        name="Products"
-        component={ProductsScreen}
-        options={{
-          headerTitle: 'DAFTAR PRODUK',
-        }}
-      />
-      <Tab.Screen
-        name="History"
-        component={TransactionHistoryScreen}
-        options={{
-          headerTitle: 'RIWAYAT TRANSAKSI',
-        }}
-      />
+      {/* APK-SEC-03: tab Produk dijaga matriks page-access seperti
+          POS/Reports/Settings (sebelumnya tampil untuk semua role).
+          KASIR tetap melihatnya selama matriks mengizinkan 'products'. */}
+      {isAllowed('products') && (
+        <Tab.Screen
+          name="Products"
+          component={ProductsScreen}
+          options={{
+            headerTitle: 'DAFTAR PRODUK',
+          }}
+        />
+      )}
+      {/* APK-SEC-03: tab Riwayat dijaga juga — tidak ada pageKey
+          'history' di matriks backend (PAGE_KEYS), dan membaca riwayat
+          penjualan BOLEH untuk KASIR (keputusan pemilik 22 Nov 2026,
+          H6), jadi gerbangnya lantai role KASIR, bukan `return true`. */}
+      {hasMinRole('KASIR') && (
+        <Tab.Screen
+          name="History"
+          component={TransactionHistoryScreen}
+          options={{
+            headerTitle: 'RIWAYAT TRANSAKSI',
+          }}
+        />
+      )}
       {isAllowed('reports_settings') && (
         <Tab.Screen
           name="Reports"
@@ -311,16 +322,27 @@ export default function App() {
     playChime();
 
     // ─── Drain notifikasi yang masuk saat app mati (background task) ───────
+    // APK-SEC-06 (audit 7 Des 2026): antrean ini milik SATU pengguna.
+    // Hanya drain entri yang ditandai milik user yang sedang login
+    // (userId dicatat index.js saat push masuk); entri milik pengguna
+    // lain / tanpa pemilik DIBUANG, bukan ditampilkan ke akun berikutnya.
+    // Tanpa user tersimpan (belum login), buang seluruh antrean.
     (async () => {
       try {
         const raw = await AsyncStorage.getItem(PENDING_NOTIF_KEY);
         if (raw) {
-          const pending: Array<{ id: string; title: string; body: string; data: Record<string, unknown>; date: string }> =
+          const pending: Array<{ id: string; title: string; body: string; data: Record<string, unknown>; date: string; userId?: string | null }> =
             JSON.parse(raw);
           if (Array.isArray(pending) && pending.length > 0) {
+            const { authService } = await import('./src/services/auth.service');
+            const storedUser = await authService.getStoredUser().catch(() => null);
+            const mine = storedUser
+              ? pending.filter((n) => (n as any).userId === storedUser.id)
+              : [];
+            const dropped = pending.length - mine.length;
             const { addNotification } = useNotificationCenterStore.getState();
             // Masukkan dari yang terlama ke terbaru agar urutan benar di center
-            [...pending].reverse().forEach((n) => {
+            [...mine].reverse().forEach((n) => {
               // Teruskan ID server + tanggal asli — dulu dibuang dan diganti
               // ID acak + "sekarang", jadi duplikat dan meloncat ke atas.
               addNotification({
@@ -331,7 +353,7 @@ export default function App() {
               });
             });
             await AsyncStorage.removeItem(PENDING_NOTIF_KEY);
-            console.log(`[App] Drain ${pending.length} notifikasi pending dari background.`);
+            console.log(`[App] Drain ${mine.length} notifikasi pending dari background (${dropped} milik pengguna lain dibuang).`);
           }
         }
       } catch (e) {

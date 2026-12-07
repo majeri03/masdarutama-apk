@@ -117,6 +117,14 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       await api.post('/api/auth/logout');
     } catch {}
     await authService.logout();
+    // APK-SEC-06: hapus antrean notifikasi background supaya push yang
+    // tiba saat logout tidak tampil ke pengguna berikutnya di HP yang
+    // sama. (NotificationCenter juga dibersihkan di bawah.)
+    try {
+      const AsyncStorage = (await import('@react-native-async-storage/async-storage')).default;
+      const { PENDING_NOTIF_KEY } = await import('../constants/api');
+      await AsyncStorage.removeItem(PENDING_NOTIF_KEY);
+    } catch {}
     // Reset baseline polling supaya setelah login ulang tidak muncul
     // notifikasi "Pesanan Baru" palsu untuk penjualan lama.
     try {

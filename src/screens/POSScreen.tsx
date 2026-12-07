@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -26,6 +26,7 @@ import { GlassCard, GradientButton, ProofImageUploader } from '../components/ui'
 import type { Product, Category, Customer, CartItem, PaymentMethod, Salesman } from '../types';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { printInvoice, shareInvoicePdf } from '../utils/invoicePdf';
+import { generateIdempotencyKey } from '../utils/idempotency';
 import { AppToast } from '../utils/toast';
 
 export const POSScreen: React.FC = () => {
@@ -71,6 +72,10 @@ export const POSScreen: React.FC = () => {
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('CASH');
   const [paidAmount, setPaidAmount] = useState('');
   const [processingCheckout, setProcessingCheckout] = useState(false);
+  // APK-LOG-01: satu kunci per niat checkout — dibuat sekali, dipakai
+  // ulang bila submit diulang sesudah gagal/timeout, dibersihkan hanya
+  // setelah sukses (transaksi berikutnya wajib kunci baru).
+  const checkoutKeyRef = useRef<string | null>(null);
   const [paymentProofUrl, setPaymentProofUrl] = useState<string | null>(null);
 
   // Unit Selection Modal for adding item
@@ -325,6 +330,12 @@ export const POSScreen: React.FC = () => {
   };
 
   const handleCheckoutSubmit = async () => {
+    // APK-LOW-08: jangan kirim checkout dengan keranjang kosong —
+    // server harus menolak, tapi klien tidak boleh mengirimnya.
+    if (items.length === 0) {
+      AppToast.info('Perhatian', 'Keranjang masih kosong. Tambahkan produk terlebih dahulu.');
+      return;
+    }
     const payNum = Number(paidAmount || 0);
     if (paymentMethod === 'CASH' && payNum < calculation.grandTotal) {
       AppToast.info('Perhatian', 'Jumlah bayar kurang dari total belanja.');
@@ -368,6 +379,9 @@ export const POSScreen: React.FC = () => {
 
     setProcessingCheckout(true);
     try {
+      if (!checkoutKeyRef.current) {
+        checkoutKeyRef.current = generateIdempotencyKey();
+      }
       const payload: CheckoutPayload = {
         customerId: selectedCustomerId,
         // Salesman yang menangani transaksi ini (PKG-D #5) — dicatat
@@ -394,10 +408,12 @@ export const POSScreen: React.FC = () => {
         notes: paymentProofUrl
           ? (notes ? `${notes}\n[BUKTI_TF]: ${paymentProofUrl}` : `[BUKTI_TF]: ${paymentProofUrl}`)
           : (notes || undefined),
+        idempotencyKey: checkoutKeyRef.current,
       };
 
       const res = await salesService.checkout(payload);
       if (res.success && res.data) {
+        checkoutKeyRef.current = null;
         // "Secepat kilat": Segera kosongkan keranjang dan buka modal sukses
         clearCart();
         setPaidAmount('');

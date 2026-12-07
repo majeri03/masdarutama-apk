@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -22,6 +22,8 @@ import { useAuthStore } from '../stores/auth.store';
 import type { Product } from '../types';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { AppToast } from '../utils/toast';
+import { generateIdempotencyKey } from '../utils/idempotency';
+import { isFractionalForDiscreteUnit } from '../utils/units';
 import { useDebouncedValue } from '../utils/debounce';
 
 const MOVEMENT_LABEL: Record<string, string> = {
@@ -57,6 +59,8 @@ export const StockOpnameScreen: React.FC = () => {
   // Adjustment Modal
   const [showAdjModal, setShowAdjModal] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  // APK-LOG-01: satu kunci per niat opname (lihat POSScreen).
+  const opnameKeyRef = useRef<string | null>(null);
 
   // Form adjustment states
   const [products, setProducts] = useState<Product[]>([]);
@@ -208,6 +212,16 @@ export const StockOpnameScreen: React.FC = () => {
       AppToast.error('Peringatan', 'Masukkan jumlah stok valid (minimal 0).');
       return;
     }
+    // APK-LOW-07: tolak pecahan (mis. 1,5) untuk satuan diskrit (sak,
+    // pcs, ...). Satuan kontinu (kg/liter) tetap boleh pecahan; satuan
+    // yang tidak dikenal dibiarkan lolos (fail-open, server memutuskan).
+    const primaryUnit =
+      (selectedProduct as any).productUnits?.find((pu: any) => pu.isPrimary) ||
+      (selectedProduct as any).productUnits?.[0];
+    if (isFractionalForDiscreteUnit(qty, primaryUnit?.unit?.name)) {
+      AppToast.error('Peringatan', `Jumlah stok untuk satuan ${primaryUnit.unit.name} harus bilangan bulat (mis. 1, bukan 1,5).`);
+      return;
+    }
     if (!notes.trim()) {
       AppToast.error('Peringatan', 'Catatan penyesuaian wajib diisi.');
       return;
@@ -215,14 +229,19 @@ export const StockOpnameScreen: React.FC = () => {
 
     setSubmitting(true);
     try {
+      if (!opnameKeyRef.current) {
+        opnameKeyRef.current = generateIdempotencyKey();
+      }
       const res = await stockService.createAdjustment({
         productId: selectedProduct.id,
         type: adjType,
         quantity: qty,
         notes: notes.trim(),
+        idempotencyKey: opnameKeyRef.current,
       });
 
       if (res.success) {
+        opnameKeyRef.current = null;
         Alert.alert('Sukses', `Stock Opname produk "${selectedProduct.name}" berhasil disimpan.`);
         setShowAdjModal(false);
         fetchMovements(1, true);
