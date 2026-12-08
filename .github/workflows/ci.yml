@@ -1,0 +1,43 @@
+# CI — masdarutama-apk (APK round 2, P1).
+#
+# Dijalankan di setiap push & pull request ke Main dan ke branch audit/*.
+# Langkah: install -> type-check -> lint -> expo-doctor -> test.
+# Catatan: TIDAK ada langkah build EAS di sini — build APK butuh
+# google-services.json + kredensial EAS yang tidak boleh ada di CI publik.
+# EAS build tetap dijalankan manual dari mesin Jery (lihat README).
+name: CI
+
+on:
+  push:
+    branches: [Main, 'audit/**']
+  pull_request:
+    branches: [Main]
+
+jobs:
+  check:
+    name: type-check, doctor & test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type-check
+        run: npx tsc --noEmit
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Expo doctor
+        run: npx expo-doctor
+
+      - name: Unit tests
+        run: npm test
