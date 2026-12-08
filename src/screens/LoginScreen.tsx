@@ -215,6 +215,8 @@ export const LoginScreen: React.FC = () => {
                       autoCapitalize="none"
                       keyboardType="email-address"
                       autoComplete="email"
+                      accessible
+                      accessibilityLabel="Email"
                     />
                   </View>
                 </View>
@@ -233,8 +235,15 @@ export const LoginScreen: React.FC = () => {
                       secureTextEntry={!showPassword}
                       autoCapitalize="none"
                       autoComplete="password"
+                      accessible
+                      accessibilityLabel="Password"
                     />
-                    <TouchableWithoutFeedback onPress={() => setShowPassword(!showPassword)}>
+                    <TouchableWithoutFeedback
+                      onPress={() => setShowPassword(!showPassword)}
+                      accessible
+                      accessibilityRole="button"
+                      accessibilityLabel={showPassword ? 'Sembunyikan password' : 'Tampilkan password'}
+                    >
                       <Ionicons
                         name={showPassword ? 'eye-off-outline' : 'eye-outline'}
                         size={20}
@@ -255,6 +264,9 @@ export const LoginScreen: React.FC = () => {
                       style={styles.biometricBtn}
                       onPress={() => triggerBiometricAuth()}
                       activeOpacity={0.7}
+                      accessible
+                      accessibilityRole="button"
+                      accessibilityLabel="Masuk dengan Sidik Jari"
                     >
                       <Ionicons name="finger-print-outline" size={20} color={Colors.primaryStart} />
                       <Text style={styles.biometricBtnText}>Masuk dengan Sidik Jari</Text>
@@ -275,6 +287,9 @@ export const LoginScreen: React.FC = () => {
                     <TouchableOpacity
                       style={styles.unverifiedBtn}
                       onPress={() => navigation.navigate('VerifyOtp', { email: email.trim() })}
+                      accessible
+                      accessibilityRole="button"
+                      accessibilityLabel="Masukkan Kode OTP"
                     >
                       <Ionicons name="key-outline" size={18} color="#FFFFFF" />
                       <Text style={styles.unverifiedBtnText}>Masukkan Kode OTP</Text>
@@ -298,6 +313,9 @@ export const LoginScreen: React.FC = () => {
               <TouchableOpacity
                 style={styles.verifyLink}
                 onPress={() => navigation.navigate('VerifyOtp', { email: email.trim() })}
+                accessible
+                accessibilityRole="button"
+                accessibilityLabel="Belum terima kode? Verifikasi email atau masukkan kode OTP"
               >
                 <Ionicons name="mail-outline" size={16} color={Colors.primaryStart} />
                 <Text style={styles.verifyLinkText}>Belum terima kode? Verifikasi email / masukkan kode OTP</Text>

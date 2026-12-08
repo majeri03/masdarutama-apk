@@ -24,6 +24,10 @@ interface GradientButtonProps {
   style?: ViewStyle;
   textStyle?: TextStyle;
   fullWidth?: boolean;
+  // APK-LOW-04 (round 2): label aksesibilitas; default = title, jadi
+  // semua tombol utama aplikasi (login, checkout, bayar, ...) langsung
+  // terbaca screen reader tanpa edit di tiap layar.
+  accessibilityLabel?: string;
 }
 
 const GRADIENTS: Record<string, readonly [string, string]> = {
@@ -51,6 +55,7 @@ export const GradientButton: React.FC<GradientButtonProps> = ({
   style,
   textStyle,
   fullWidth = false,
+  accessibilityLabel,
 }) => {
   const sizeConfig = SIZES[size];
   const isOutline = variant === 'outline';
@@ -60,6 +65,10 @@ export const GradientButton: React.FC<GradientButtonProps> = ({
       <TouchableOpacity
         onPress={onPress}
         disabled={disabled || loading}
+        accessible
+        accessibilityRole="button"
+        accessibilityLabel={accessibilityLabel ?? title}
+        accessibilityState={{ disabled: disabled || loading, busy: loading }}
         activeOpacity={0.7}
         style={[
           styles.outlineButton,
@@ -96,6 +105,10 @@ export const GradientButton: React.FC<GradientButtonProps> = ({
     <TouchableOpacity
       onPress={onPress}
       disabled={disabled || loading}
+      accessible
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel ?? title}
+      accessibilityState={{ disabled: disabled || loading, busy: loading }}
       activeOpacity={0.8}
       style={[
         fullWidth && styles.fullWidth,

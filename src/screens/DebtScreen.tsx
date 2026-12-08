@@ -728,7 +728,12 @@ export const DebtScreen: React.FC = () => {
           <GlassCard padding={24} intensity={70} style={styles.paySheet}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>Catat Pembayaran</Text>
-              <TouchableOpacity onPress={() => setShowPayModal(false)}>
+              <TouchableOpacity
+                onPress={() => setShowPayModal(false)}
+                accessible
+                accessibilityRole="button"
+                accessibilityLabel="Tutup"
+              >
                 <Ionicons name="close" size={24} color={Colors.textPrimary} />
               </TouchableOpacity>
             </View>
@@ -751,6 +756,8 @@ export const DebtScreen: React.FC = () => {
                   placeholderTextColor={Colors.textTertiary}
                   value={payAmount}
                   onChangeText={setPayAmount}
+                  accessible
+                  accessibilityLabel="Jumlah Bayar atau Cicilan dalam Rupiah"
                 />
 
                 {/* Method selector */}
@@ -761,6 +768,10 @@ export const DebtScreen: React.FC = () => {
                       key={m}
                       style={[styles.methodBtn, payMethod === m && styles.methodBtnActive]}
                       onPress={() => setPayMethod(m)}
+                      accessible
+                      accessibilityRole="button"
+                      accessibilityLabel={`Metode pembayaran ${PAYMENT_LABEL[m]}`}
+                      accessibilityState={{ selected: payMethod === m }}
                     >
                       <Text style={[styles.methodBtnText, payMethod === m && styles.methodBtnTextActive]}>
                         {PAYMENT_LABEL[m]}
@@ -779,6 +790,8 @@ export const DebtScreen: React.FC = () => {
                   placeholderTextColor={Colors.textTertiary}
                   value={payNotes}
                   onChangeText={setPayNotes}
+                  accessible
+                  accessibilityLabel="Catatan Pembayaran, opsional"
                 />
 
                 {/* Confirm Pay Button */}

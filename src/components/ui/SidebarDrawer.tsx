@@ -222,6 +222,9 @@ export const SidebarDrawer: React.FC = () => {
                         key={route.name}
                         style={styles.menuItem}
                         onPress={() => handleNavigate(route.name)}
+                        accessible
+                        accessibilityRole="button"
+                        accessibilityLabel={route.label}
                       >
                         <View style={styles.menuItemLeft}>
                           <View style={styles.menuIconBg}>
@@ -244,7 +247,13 @@ export const SidebarDrawer: React.FC = () => {
 
                 {/* Footer Section */}
                 <View style={styles.footer}>
-                  <TouchableOpacity style={styles.logoutBtn} onPress={handleLogout}>
+                  <TouchableOpacity
+                    style={styles.logoutBtn}
+                    onPress={handleLogout}
+                    accessible
+                    accessibilityRole="button"
+                    accessibilityLabel="Keluar Sesi Kasir"
+                  >
                     <Ionicons name="log-out-outline" size={20} color={Colors.error} />
                     <Text style={styles.logoutText}>Keluar Sesi Kasir</Text>
                   </TouchableOpacity>
