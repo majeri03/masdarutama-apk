@@ -36,7 +36,7 @@
  * penjualan lunas (bukan CREDIT), bukan customer Umum.
  */
 import React, { useState, useCallback, useMemo } from 'react';
-import { View, Text, StyleSheet, FlatList, TouchableOpacity, TextInput, ActivityIndicator, RefreshControl, Switch, ScrollView, Modal, type ViewStyle } from 'react-native';
+import { View, Text, StyleSheet, FlatList, TouchableOpacity, TextInput, ActivityIndicator, RefreshControl, Switch, ScrollView, Modal, KeyboardAvoidingView, Platform, Alert, type ViewStyle } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect } from '@react-navigation/native';
@@ -54,16 +54,21 @@ const ACCENT = '#7F1D1D';
 
 // Tombol utama lokal (aksen solid). Dipakai di layar ini saja supaya
 // GradientButton global (gradien biru-ungu) tidak perlu diubah.
-const AccentButton: React.FC<{ title: string; onPress: () => void; disabled?: boolean; style?: ViewStyle }> = ({
+// Label aksesibilitas default = title (pola GradientButton, APK-LOW-04).
+const AccentButton: React.FC<{ title: string; onPress: () => void; disabled?: boolean; style?: ViewStyle; accessibilityLabel?: string }> = ({
   title,
   onPress,
   disabled,
   style,
+  accessibilityLabel,
 }) => (
   <TouchableOpacity
     onPress={onPress}
     disabled={disabled}
     activeOpacity={0.8}
+    accessible
+    accessibilityRole="button"
+    accessibilityLabel={accessibilityLabel ?? title}
     style={[styles.accentButton, disabled && styles.accentButtonDisabled, style]}
   >
     <Text style={styles.accentButtonText}>{title}</Text>
@@ -81,8 +86,14 @@ export const PointsScreen: React.FC = () => {
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  // Gagal muat data (pola Riwayat): tampil sebagai pesan + tombol Coba Lagi,
+  // bukan daftar kosong.
+  const [loadError, setLoadError] = useState(false);
   const [pointsEnabled, setPointsEnabled] = useState(true);
   const [pointsRate, setPointsRate] = useState('10000');
+  // Nilai pengaturan yang terakhir tersimpan — untuk indikator "Belum tersimpan".
+  const [savedPointsEnabled, setSavedPointsEnabled] = useState(true);
+  const [savedPointsRate, setSavedPointsRate] = useState('10000');
   const [savingSettings, setSavingSettings] = useState(false);
 
   const [customers, setCustomers] = useState<Customer[]>([]);
@@ -99,6 +110,7 @@ export const PointsScreen: React.FC = () => {
     if (!canRead) { setLoading(false); return; }
     if (isRefresh) setRefreshing(true);
     else setLoading(true);
+    setLoadError(false);
     try {
       const [settingsRes, customersRes] = await Promise.all([
         api.get(API_ENDPOINTS.STORE_SETTINGS),
@@ -108,11 +120,15 @@ export const PointsScreen: React.FC = () => {
       if (settings) {
         setPointsEnabled(settings.pointsEnabled ?? true);
         setPointsRate(String(settings.pointsRupiahPerPoint ?? 10000));
+        // Nilai awal tersimpan = nilai dari server.
+        setSavedPointsEnabled(settings.pointsEnabled ?? true);
+        setSavedPointsRate(String(settings.pointsRupiahPerPoint ?? 10000));
       }
       if (customersRes.success && customersRes.data?.customers) {
         setCustomers(customersRes.data.customers);
       }
     } catch (e) {
+      setLoadError(true);
       console.warn('[POINTS] Error loading points:', e);
     } finally {
       setLoading(false);
@@ -141,6 +157,9 @@ export const PointsScreen: React.FC = () => {
         pointsRupiahPerPoint: rate,
       });
       if (res.data?.success) {
+        // Nilai tersimpan diperbarui supaya indikator "Belum tersimpan" hilang.
+        setSavedPointsEnabled(pointsEnabled);
+        setSavedPointsRate(pointsRate);
         AppToast.success('Sukses', 'Pengaturan poin berhasil disimpan');
       } else {
         AppToast.error('Gagal', res.data?.error || 'Gagal menyimpan pengaturan poin');
@@ -152,12 +171,30 @@ export const PointsScreen: React.FC = () => {
     }
   };
 
-  const handleAdjust = async (customer: Customer, sign: 1 | -1) => {
+  const handleAdjust = (customer: Customer, sign: 1 | -1) => {
     const amount = parseInt(adjustInputs[customer.id] || '', 10);
     if (!amount || amount <= 0) {
       AppToast.info('Perhatian', 'Masukkan jumlah poin lebih dari 0');
       return;
     }
+    // Konfirmasi sebelum mengurangi poin — pengurangan tidak bisa dibatalkan.
+    if (sign === -1) {
+      Alert.alert(
+        'Kurangi Poin?',
+        `Kurangi ${amount} poin dari ${customer.name}? Saldo menjadi ${Math.max(0, (customer.points ?? 0) - amount)} poin.`,
+        [
+          { text: 'Batal', style: 'cancel' },
+          { text: 'Ya, Kurangi', style: 'destructive', onPress: () => void executeAdjust(customer, sign, amount) },
+        ],
+      );
+      return;
+    }
+    void executeAdjust(customer, sign, amount);
+  };
+
+  // Eksekusi penyesuaian poin (dipanggil langsung untuk Tambah,
+  // lewat konfirmasi Alert untuk Kurang).
+  const executeAdjust = async (customer: Customer, sign: 1 | -1, amount: number) => {
     setAdjustingId(customer.id);
     try {
       const res = await masterService.adjustCustomerPoints(customer.id, sign * amount);
@@ -219,6 +256,10 @@ export const PointsScreen: React.FC = () => {
       totalBelanja: counted.reduce((sum, c) => sum + (c.totalBelanja ?? 0), 0),
     };
   }, [filtered]);
+
+  // Indikator "Belum tersimpan": switch / Rp per poin diubah tapi
+  // tombol Simpan belum ditekan.
+  const settingsDirty = pointsEnabled !== savedPointsEnabled || pointsRate !== savedPointsRate;
 
   if (!canRead) {
     return (
@@ -298,46 +339,62 @@ export const PointsScreen: React.FC = () => {
             onChangeText={setSearch}
             placeholder="Cari nama / kode customer…"
             placeholderTextColor={Colors.textTertiary}
+            returnKeyType="search"
           />
           {search ? (
-            <TouchableOpacity onPress={() => setSearch('')}>
+            <TouchableOpacity
+              onPress={() => setSearch('')}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessibilityRole="button"
+              accessibilityLabel="Hapus pencarian"
+            >
               <Ionicons name="close-circle" size={18} color={Colors.textTertiary} />
             </TouchableOpacity>
           ) : null}
         </View>
       </View>
-      <ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator={false} style={styles.chipStrip}>
-        <View style={styles.chipRow}>
-          {typeChips.map((chip) => (
-            <TouchableOpacity
-              key={chip.key}
-              onPress={() => setTypeFilter(chip.key)}
-              style={[styles.chip, typeFilter === chip.key && styles.chipActive]}
-            >
-              <Text style={[styles.chipText, typeFilter === chip.key && styles.chipTextActive]}>{chip.label}</Text>
-            </TouchableOpacity>
-          ))}
-          <View style={styles.chipDivider} />
-          {pointsChips.map((chip) => (
-            <TouchableOpacity
-              key={chip.key}
-              onPress={() => setPointsFilter(chip.key)}
-              style={[styles.chip, pointsFilter === chip.key && styles.chipActive]}
-            >
-              <Text style={[styles.chipText, pointsFilter === chip.key && styles.chipTextActive]}>{chip.label}</Text>
-            </TouchableOpacity>
-          ))}
-          <View style={styles.chipDivider} />
-          {sortChips.map((chip) => (
-            <TouchableOpacity
-              key={chip.key}
-              onPress={() => setSortKey(chip.key)}
-              style={[styles.chip, sortKey === chip.key && styles.chipActive]}
-            >
-              <Text style={[styles.chipText, sortKey === chip.key && styles.chipTextActive]}>{chip.label}</Text>
-            </TouchableOpacity>
-          ))}
-        </View>
+      {/* UI-120 (laporan Jery 9 Des 2026): strip filter dulu membentang
+          selebar layar dengan ruang kosong besar di tengah — chip dibungkus
+          View di dalam ScrollView horizontal + bar latar penuh. Kini chip
+          jadi anak langsung ScrollView (pola POS/Debt/Delivery) dengan
+          layout di contentContainerStyle + flexGrow: 0, jadi lebarnya
+          mengikuti isi. Logika filter tidak berubah. */}
+      <ScrollView
+        horizontal
+        nestedScrollEnabled
+        showsHorizontalScrollIndicator={false}
+        style={styles.chipStrip}
+        contentContainerStyle={styles.chipRow}
+      >
+        {typeChips.map((chip) => (
+          <TouchableOpacity
+            key={chip.key}
+            onPress={() => setTypeFilter(chip.key)}
+            style={[styles.chip, typeFilter === chip.key && styles.chipActive]}
+          >
+            <Text style={[styles.chipText, typeFilter === chip.key && styles.chipTextActive]}>{chip.label}</Text>
+          </TouchableOpacity>
+        ))}
+        <View style={styles.chipDivider} />
+        {pointsChips.map((chip) => (
+          <TouchableOpacity
+            key={chip.key}
+            onPress={() => setPointsFilter(chip.key)}
+            style={[styles.chip, pointsFilter === chip.key && styles.chipActive]}
+          >
+            <Text style={[styles.chipText, pointsFilter === chip.key && styles.chipTextActive]}>{chip.label}</Text>
+          </TouchableOpacity>
+        ))}
+        <View style={styles.chipDivider} />
+        {sortChips.map((chip) => (
+          <TouchableOpacity
+            key={chip.key}
+            onPress={() => setSortKey(chip.key)}
+            style={[styles.chip, sortKey === chip.key && styles.chipActive]}
+          >
+            <Text style={[styles.chipText, sortKey === chip.key && styles.chipTextActive]}>{chip.label}</Text>
+          </TouchableOpacity>
+        ))}
       </ScrollView>
       <Text style={styles.resultCount}>
         Menampilkan {filtered.length} dari {customers.length} customer
@@ -349,68 +406,79 @@ export const PointsScreen: React.FC = () => {
         </View>
       ) : (
         <View style={styles.tableContainer}>
-          {/* Ringkasan total — mengikuti filter yang aktif (label + angka saja) */}
-          <View style={styles.summaryRow}>
-            <View style={styles.summaryBox}>
-              <Text style={styles.summaryLabel} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>Customer</Text>
-              <Text style={styles.summaryValue} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>{totals.count}</Text>
-            </View>
-            <View style={styles.summaryBox}>
-              <Text style={styles.summaryLabel} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>Total Poin</Text>
-              <Text style={[styles.summaryValue, { fontSize: FontSize.sm, color: ACCENT }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>
-                {formatPlain(totals.totalPoints)}
-              </Text>
-            </View>
-            <View style={styles.summaryBox}>
-              <Text style={styles.summaryLabel} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>Total Belanja</Text>
-              <Text style={[styles.summaryValue, { fontSize: FontSize.sm }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>{formatCurrency(totals.totalBelanja)}</Text>
-            </View>
-          </View>
-
-          {/* Kartu pengaturan poin — tetap di atas tabel, isinya sama */}
-          <View style={styles.settingsCard}>
-            <View style={styles.switchRow}>
-              <Text style={styles.switchLabel}>Aktifkan pemberian poin</Text>
-              <Switch
-                value={pointsEnabled}
-                onValueChange={setPointsEnabled}
-                disabled={!isSuperAdmin}
-                trackColor={{ false: '#D1D5DB', true: ACCENT }}
-              />
-            </View>
-            <Text style={styles.inputLabel}>Nilai Rp per 1 poin</Text>
-            <TextInput
-              style={[styles.input, !isSuperAdmin && styles.inputDisabled]}
-              value={pointsRate}
-              onChangeText={setPointsRate}
-              placeholder="10000"
-              placeholderTextColor={Colors.textTertiary}
-              keyboardType="number-pad"
-              editable={isSuperAdmin}
-            />
-            {isSuperAdmin ? (
-              <AccentButton
-                title={savingSettings ? 'Menyimpan…' : 'Simpan Pengaturan Poin'}
-                onPress={handleSaveSettings}
-                disabled={savingSettings}
-                style={{ marginTop: Spacing.md }}
-              />
-            ) : (
-              <Text style={styles.note}>Pengaturan ini hanya bisa diubah SUPER_ADMIN.</Text>
-            )}
-          </View>
-
-          {/* Kepala tabel — sama seperti History */}
-          <View style={styles.tableHeader}>
-            <Text style={[styles.tableHeaderText, styles.colName]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75}>Customer</Text>
-            <Text style={[styles.tableHeaderText, styles.colMoney, { textAlign: 'right' }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75}>Belanja (Rp)</Text>
-            <Text style={[styles.tableHeaderText, styles.colPoints, { textAlign: 'right' }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75}>Poin</Text>
-          </View>
-
           <FlatList
             data={filtered}
             keyExtractor={(item) => item.id}
             renderItem={renderItem}
+            keyboardShouldPersistTaps="handled"
+            // Ringkasan + kartu pengaturan + kepala tabel ikut scroll
+            // sebagai header daftar (bukan View terpisah di atas FlatList
+            // yang bisa terpotong / tidak ikut scroll).
+            ListHeaderComponent={
+              <>
+                {/* Ringkasan total — mengikuti filter yang aktif (label + angka saja) */}
+                <View style={styles.summaryRow}>
+                  <View style={styles.summaryBox}>
+                    <Text style={styles.summaryLabel} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>Customer</Text>
+                    <Text style={styles.summaryValue} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>{totals.count}</Text>
+                  </View>
+                  <View style={styles.summaryBox}>
+                    <Text style={styles.summaryLabel} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>Total Poin</Text>
+                    <Text style={[styles.summaryValue, { fontSize: FontSize.sm, color: ACCENT }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>
+                      {formatPlain(totals.totalPoints)}
+                    </Text>
+                  </View>
+                  <View style={styles.summaryBox}>
+                    <Text style={styles.summaryLabel} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>Total Belanja</Text>
+                    <Text style={[styles.summaryValue, { fontSize: FontSize.sm }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>{formatCurrency(totals.totalBelanja)}</Text>
+                  </View>
+                </View>
+
+                {/* Kartu pengaturan poin — tetap di atas tabel, isinya sama */}
+                <View style={styles.settingsCard}>
+                  <View style={styles.switchRow}>
+                    <Text style={styles.switchLabel} numberOfLines={1}>Aktifkan pemberian poin</Text>
+                    <Switch
+                      value={pointsEnabled}
+                      onValueChange={setPointsEnabled}
+                      disabled={!isSuperAdmin}
+                      trackColor={{ false: '#D1D5DB', true: ACCENT }}
+                    />
+                  </View>
+                  <Text style={styles.inputLabel}>Nilai Rp per 1 poin</Text>
+                  <TextInput
+                    style={[styles.input, !isSuperAdmin && styles.inputDisabled]}
+                    value={pointsRate}
+                    onChangeText={setPointsRate}
+                    placeholder="10000"
+                    placeholderTextColor={Colors.textTertiary}
+                    keyboardType="number-pad"
+                    returnKeyType="done"
+                    editable={isSuperAdmin}
+                  />
+                  {settingsDirty ? (
+                    <Text style={styles.unsavedBadge}>● Belum tersimpan — ketuk &quot;Simpan Pengaturan Poin&quot;.</Text>
+                  ) : null}
+                  {isSuperAdmin ? (
+                    <AccentButton
+                      title={savingSettings ? 'Menyimpan…' : 'Simpan Pengaturan Poin'}
+                      onPress={handleSaveSettings}
+                      disabled={savingSettings}
+                      style={{ marginTop: Spacing.md }}
+                    />
+                  ) : (
+                    <Text style={styles.note}>Pengaturan ini hanya bisa diubah SUPER_ADMIN.</Text>
+                  )}
+                </View>
+
+                {/* Kepala tabel — sama seperti History */}
+                <View style={styles.tableHeader}>
+                  <Text style={[styles.tableHeaderText, styles.colName]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75}>Customer</Text>
+                  <Text style={[styles.tableHeaderText, styles.colMoney, { textAlign: 'right' }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75}>Belanja (Rp)</Text>
+                  <Text style={[styles.tableHeaderText, styles.colPoints, { textAlign: 'right' }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75}>Poin</Text>
+                </View>
+              </>
+            }
             contentContainerStyle={styles.listContent}
             refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={ACCENT} />}
             removeClippedSubviews={true}
@@ -420,17 +488,30 @@ export const PointsScreen: React.FC = () => {
             ListFooterComponent={
               filtered.length > 0 ? (
                 <View style={[styles.tableRow, styles.tableFooter]}>
-                  <Text style={[styles.footerCell, styles.colName]}>TOTAL</Text>
-                  <Text style={[styles.footerCell, styles.colMoney, { textAlign: 'right' }]}>{formatPlain(totals.totalBelanja)}</Text>
-                  <Text style={[styles.footerCell, styles.colPoints, { textAlign: 'right', color: ACCENT }]}>{formatPlain(totals.totalPoints)}</Text>
+                  <Text style={[styles.footerCell, styles.colName]} numberOfLines={1}>TOTAL</Text>
+                  <Text style={[styles.footerCell, styles.colMoney, { textAlign: 'right' }]} numberOfLines={1}>{formatPlain(totals.totalBelanja)}</Text>
+                  <Text style={[styles.footerCell, styles.colPoints, { textAlign: 'right', color: ACCENT }]} numberOfLines={1}>{formatPlain(totals.totalPoints)}</Text>
                 </View>
               ) : null
             }
             ListEmptyComponent={
-              <View style={styles.centerBox}>
-                <Ionicons name="star-outline" size={48} color={Colors.textTertiary} style={{ marginBottom: 8 }} />
-                <Text style={styles.emptyText}>Tidak ada customer yang cocok</Text>
-              </View>
+              loadError ? (
+                <View style={styles.centerBox}>
+                  <Ionicons name="cloud-offline-outline" size={48} color={Colors.textTertiary} style={{ marginBottom: 8 }} />
+                  <Text style={styles.emptyText}>Gagal memuat data poin</Text>
+                  <Text style={[styles.emptyText, { marginTop: 4 }]}>Periksa koneksi internet, lalu coba lagi.</Text>
+                  <AccentButton title="Coba Lagi" onPress={() => loadData()} style={{ marginTop: Spacing.md }} />
+                </View>
+              ) : (
+                <View style={styles.centerBox}>
+                  <Ionicons name="star-outline" size={48} color={Colors.textTertiary} style={{ marginBottom: 8 }} />
+                  <Text style={styles.emptyText}>
+                    {search || typeFilter !== 'ALL' || pointsFilter !== 'ALL'
+                      ? 'Tidak ada customer yang cocok dengan filter'
+                      : 'Belum ada customer'}
+                  </Text>
+                </View>
+              )
             }
           />
         </View>
@@ -439,43 +520,57 @@ export const PointsScreen: React.FC = () => {
       {/* ── MODAL DETAIL CUSTOMER (WS-3): layar penuh ala detail
           History. Kode, tipe, no. HP & penyesuaian manual poin yang
           dulu ada di tiap baris pindah ke sini. ── */}
-      <Modal visible={detailCustomer !== null} animationType="slide">
+      <Modal visible={detailCustomer !== null} animationType="slide" onRequestClose={() => setDetailCustomer(null)}>
         <SafeAreaView style={styles.detailContainer}>
           <View style={styles.detailHeader}>
-            <TouchableOpacity onPress={() => setDetailCustomer(null)}>
+            <TouchableOpacity
+              onPress={() => setDetailCustomer(null)}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessibilityRole="button"
+              accessibilityLabel="Kembali"
+            >
               <Ionicons name="arrow-back" size={24} color={Colors.textPrimary} />
             </TouchableOpacity>
-            <Text style={styles.detailHeaderTitle}>Detail Poin Customer</Text>
-            <TouchableOpacity onPress={() => setDetailCustomer(null)}>
+            <Text style={styles.detailHeaderTitle} numberOfLines={1}>Detail Poin Customer</Text>
+            <TouchableOpacity
+              onPress={() => setDetailCustomer(null)}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessibilityRole="button"
+              accessibilityLabel="Tutup detail"
+            >
               <Ionicons name="close" size={24} color={Colors.textPrimary} />
             </TouchableOpacity>
           </View>
 
           {detailCustomer && (
-            <ScrollView style={{ flex: 1 }} contentContainerStyle={[styles.detailContent, { flexGrow: 1 }]}>
+            <KeyboardAvoidingView
+              style={{ flex: 1 }}
+              behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+            >
+            <ScrollView style={{ flex: 1 }} contentContainerStyle={[styles.detailContent, { flexGrow: 1 }]} keyboardShouldPersistTaps="handled">
               <GlassCard padding={16} style={styles.detailSection}>
-                <Text style={styles.detailName}>{detailCustomer.name}</Text>
+                <Text style={styles.detailName} numberOfLines={2}>{detailCustomer.name}</Text>
                 <View style={styles.detailRow}>
                   <Text style={styles.detailLabel}>Kode</Text>
-                  <Text style={styles.detailValue}>{detailCustomer.code}</Text>
+                  <Text style={styles.detailValue} numberOfLines={2}>{detailCustomer.code}</Text>
                 </View>
                 <View style={styles.detailRow}>
                   <Text style={styles.detailLabel}>Tipe</Text>
-                  <Text style={styles.detailValue}>{detailCustomer.type}</Text>
+                  <Text style={styles.detailValue} numberOfLines={2}>{detailCustomer.type}</Text>
                 </View>
                 <View style={styles.detailRow}>
                   <Text style={styles.detailLabel}>No. HP</Text>
-                  <Text style={styles.detailValue}>{detailCustomer.phone || '-'}</Text>
+                  <Text style={styles.detailValue} numberOfLines={2}>{detailCustomer.phone || '-'}</Text>
                 </View>
                 <View style={styles.detailRow}>
                   <Text style={styles.detailLabel}>Total Belanja (Lunas)</Text>
-                  <Text style={styles.detailValue}>
+                  <Text style={styles.detailValue} numberOfLines={2}>
                     {detailIsUmum ? '—' : formatCurrency(detailCustomer.totalBelanja ?? 0)}
                   </Text>
                 </View>
                 <View style={styles.detailRow}>
                   <Text style={styles.detailLabel}>Saldo Poin</Text>
-                  <Text style={[styles.detailValue, { color: ACCENT }]}>
+                  <Text style={[styles.detailValue, { color: ACCENT }]} numberOfLines={2}>
                     {detailIsUmum ? '—' : `${formatPlain(detailCustomer.points ?? 0)} poin`}
                   </Text>
                 </View>
@@ -497,22 +592,29 @@ export const PointsScreen: React.FC = () => {
                       placeholder="0"
                       placeholderTextColor={Colors.textTertiary}
                       keyboardType="number-pad"
+                      returnKeyType="done"
                     />
                     <TouchableOpacity
                       style={[styles.adjustBtn, { backgroundColor: ACCENT }]}
                       disabled={adjustingId === detailCustomer.id}
                       onPress={() => handleAdjust(detailCustomer, 1)}
+                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                      accessibilityRole="button"
+                      accessibilityLabel="Tambah poin"
                     >
                       <Ionicons name="add" size={16} color="#FFF" />
-                      <Text style={styles.adjustBtnText}>Tambah</Text>
+                      <Text style={styles.adjustBtnText} numberOfLines={1}>Tambah</Text>
                     </TouchableOpacity>
                     <TouchableOpacity
                       style={[styles.adjustBtn, { backgroundColor: Colors.textSecondary }]}
                       disabled={adjustingId === detailCustomer.id}
                       onPress={() => handleAdjust(detailCustomer, -1)}
+                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                      accessibilityRole="button"
+                      accessibilityLabel="Kurangi poin"
                     >
                       <Ionicons name="remove" size={16} color="#FFF" />
-                      <Text style={styles.adjustBtnText}>Kurang</Text>
+                      <Text style={styles.adjustBtnText} numberOfLines={1}>Kurang</Text>
                     </TouchableOpacity>
                   </View>
                 </GlassCard>
@@ -522,6 +624,7 @@ export const PointsScreen: React.FC = () => {
                 <AccentButton title="Tutup" onPress={() => setDetailCustomer(null)} />
               </View>
             </ScrollView>
+            </KeyboardAvoidingView>
           )}
         </SafeAreaView>
       </Modal>
@@ -559,7 +662,7 @@ const styles = StyleSheet.create({
     borderWidth: 1, borderColor: 'rgba(0,0,0,0.05)',
   },
   switchRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  switchLabel: { fontSize: FontSize.sm, fontWeight: FontWeight.semibold, color: Colors.textPrimary },
+  switchLabel: { fontSize: FontSize.sm, fontWeight: FontWeight.semibold, color: Colors.textPrimary, flexShrink: 1 },
   inputLabel: { fontSize: FontSize.sm, fontWeight: FontWeight.semibold, color: Colors.textPrimary, marginBottom: 6, marginTop: 12 },
   input: {
     borderWidth: 1, borderColor: 'rgba(0,0,0,0.1)', borderRadius: BorderRadius.md,
@@ -568,6 +671,8 @@ const styles = StyleSheet.create({
   },
   inputDisabled: { color: Colors.textTertiary, backgroundColor: 'rgba(0,0,0,0.03)' },
   note: { fontSize: FontSize.xs, color: Colors.textTertiary, marginTop: Spacing.sm },
+  // Indikator "Belum tersimpan" di kartu pengaturan poin.
+  unsavedBadge: { fontSize: FontSize.xs, fontWeight: FontWeight.semibold, color: Colors.warning, marginTop: Spacing.sm },
   // Pencarian + chip filter/urutan — pola History.
   searchBar: {
     flexDirection: 'row',
@@ -590,13 +695,16 @@ const styles = StyleSheet.create({
     gap: Spacing.sm,
   },
   searchInput: { flex: 1, color: Colors.textPrimary, fontSize: FontSize.sm },
+  // UI-120: strip filter ringkas — tanpa bar latar selebar layar
+  // (background + border bawah dihapus); flexGrow: 0 supaya ScrollView
+  // horizontal tidak ikut membesar (baseHorizontal RN memberi flexGrow: 1).
   chipStrip: {
-    backgroundColor: Colors.surfaceLight,
-    borderBottomWidth: 1,
-    borderColor: Colors.border,
+    flexGrow: 0,
     paddingVertical: 8,
   },
-  chipRow: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 12 },
+  // UI-120: dipakai sebagai contentContainerStyle ScrollView (bukan View
+  // pembungkus) + flexGrow: 0, supaya lebar baris chip mengikuti isi.
+  chipRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.sm, paddingHorizontal: 12, flexGrow: 0 },
   chip: {
     paddingHorizontal: 10, paddingVertical: 6, borderRadius: BorderRadius.full,
     borderWidth: 1, borderColor: 'rgba(0,0,0,0.12)', backgroundColor: Colors.surface,
@@ -666,7 +774,7 @@ const styles = StyleSheet.create({
     borderColor: Colors.border,
     paddingHorizontal: Spacing.lg,
   },
-  detailHeaderTitle: { fontSize: FontSize.lg, fontWeight: FontWeight.bold, color: Colors.textPrimary },
+  detailHeaderTitle: { fontSize: FontSize.lg, fontWeight: FontWeight.bold, color: Colors.textPrimary, flexShrink: 1 },
   detailContent: { padding: Spacing.lg, gap: Spacing.md },
   detailSection: { gap: 8 },
   detailSectionTitle: { fontSize: FontSize.sm, fontWeight: FontWeight.bold, color: Colors.textSecondary },
@@ -678,5 +786,5 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
   },
   detailLabel: { fontSize: FontSize.sm, color: Colors.textTertiary },
-  detailValue: { fontSize: FontSize.sm, fontWeight: FontWeight.semibold, color: Colors.textPrimary },
+  detailValue: { fontSize: FontSize.sm, fontWeight: FontWeight.semibold, color: Colors.textPrimary, flexShrink: 1, textAlign: 'right', marginLeft: 12 },
 });

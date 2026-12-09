@@ -13,14 +13,15 @@ import {
   Switch,
   Image,
   RefreshControl,
-  Dimensions,
+  KeyboardAvoidingView,
+  Platform,
+  useWindowDimensions,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRoute } from '@react-navigation/native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { AppToast } from '../utils/toast';
 
-const SCREEN_HEIGHT = Dimensions.get('window').height;
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import * as ImageManipulator from 'expo-image-manipulator';
@@ -34,12 +35,18 @@ import type { Product, Category, Unit, SubCategory } from '../types';
 export const ProductsScreen: React.FC = () => {
   const { isAdmin } = useAuthStore();
   const route = useRoute<any>();
+  // UI fix (9 Des 2026): pakai useWindowDimensions supaya layout ikut
+  // rotasi/resize, bukan ukuran statis saat layar pertama dibuka.
+  const { height: screenHeight } = useWindowDimensions();
   const [products, setProducts] = useState<Product[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [units, setUnits] = useState<Unit[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [loading, setLoading] = useState(true);
+  // UI fix (9 Des 2026): loadError menandai daftar gagal dimuat, supaya
+  // layar menampilkan pesan gagal + tombol Coba Lagi, bukan daftar kosong.
+  const [loadError, setLoadError] = useState(false);
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -151,6 +158,7 @@ export const ProductsScreen: React.FC = () => {
   const loadProducts = async (search = '', catId = null, pageNum = 1, resetList = true) => {
     if (pageNum === 1) {
       setLoading(true);
+      setLoadError(false);
     } else {
       setLoadingMore(true);
     }
@@ -171,9 +179,17 @@ export const ProductsScreen: React.FC = () => {
         if (res.data.pagination) {
           setTotalPages(res.data.pagination.totalPages || 1);
         }
+      } else if (pageNum === 1) {
+        // Respons gagal (bukan exception): tandai supaya tampil pesan gagal.
+        setLoadError(true);
       }
     } catch (e) {
       console.warn('[PRODUCTS] Error fetching products:', e);
+      // Gagal muat halaman pertama: tampilkan pesan gagal, bukan daftar kosong.
+      // Gagal muat halaman berikutnya: daftar lama tetap tampil.
+      if (pageNum === 1) {
+        setLoadError(true);
+      }
     } finally {
       setLoading(false);
       setLoadingMore(false);
@@ -215,6 +231,47 @@ export const ProductsScreen: React.FC = () => {
       setPage(nextPage);
       loadProducts(searchQuery, selectedCategory as any, nextPage, false);
     }
+  };
+
+  // UI fix (9 Des 2026): muat ulang daftar dari awal (dipakai tombol Coba Lagi).
+  const handleRetryLoad = () => {
+    setPage(1);
+    loadInitialData();
+    loadProducts(searchQuery, selectedCategory as any, 1, true);
+  };
+
+  // UI fix (9 Des 2026): isi daftar saat kosong — gagal muat, tidak ada
+  // hasil filter/pencarian, atau memang belum ada produk sama sekali.
+  const renderEmptyList = () => {
+    if (loadError) {
+      return (
+        <View style={styles.emptyBox}>
+          <Ionicons name="cloud-offline-outline" size={48} color={Colors.textTertiary} />
+          <Text style={styles.emptyTitle}>Gagal memuat produk</Text>
+          <Text style={styles.emptyDesc}>Periksa koneksi internet, lalu coba lagi.</Text>
+          <GradientButton
+            title="Coba Lagi"
+            onPress={handleRetryLoad}
+            size="sm"
+            style={{ marginTop: Spacing.sm }}
+          />
+        </View>
+      );
+    }
+    const hasFilter = searchQuery.trim() !== '' || selectedCategory !== null;
+    return (
+      <View style={styles.emptyBox}>
+        <Ionicons name="cube-outline" size={48} color={Colors.textTertiary} />
+        <Text style={styles.emptyTitle}>
+          {hasFilter ? 'Produk tidak ditemukan' : 'Belum ada produk'}
+        </Text>
+        <Text style={styles.emptyDesc}>
+          {hasFilter
+            ? 'Tidak ada produk sesuai pencarian atau kategori yang dipilih.'
+            : 'Produk yang sudah dibuat akan tampil di sini.'}
+        </Text>
+      </View>
+    );
   };
 
   const handleViewDetail = (product: Product) => {
@@ -671,9 +728,28 @@ export const ProductsScreen: React.FC = () => {
             placeholderTextColor={Colors.textTertiary}
             value={searchQuery}
             onChangeText={handleSearch}
+            returnKeyType="search"
+            accessibilityLabel="Cari produk"
+            accessibilityHint="Ketik nama produk atau kode, daftar tersaring otomatis"
           />
+          {searchQuery !== '' && (
+            <TouchableOpacity
+              onPress={() => handleSearch('')}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessibilityLabel="Hapus pencarian"
+              accessibilityRole="button"
+            >
+              <Ionicons name="close-circle" size={20} color={Colors.textTertiary} />
+            </TouchableOpacity>
+          )}
           {isAdmin() && (
-            <TouchableOpacity style={styles.addIconBtn} onPress={handleOpenAddForm}>
+            <TouchableOpacity
+              style={styles.addIconBtn}
+              onPress={handleOpenAddForm}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessibilityLabel="Tambah produk"
+              accessibilityRole="button"
+            >
               <Ionicons name="add-circle" size={28} color={Colors.primaryStart} />
             </TouchableOpacity>
           )}
@@ -738,7 +814,11 @@ export const ProductsScreen: React.FC = () => {
             const imageUrl = item.productImages && item.productImages.length > 0 ? item.productImages[0].imageUrl : null;
 
             return (
-              <TouchableOpacity onPress={() => handleViewDetail(item)}>
+              <TouchableOpacity
+                onPress={() => handleViewDetail(item)}
+                accessibilityLabel={`Lihat detail ${item.name}`}
+                accessibilityRole="button"
+              >
                 <GlassCard padding={16} blur={false} style={styles.productCard}>
                   <View style={styles.cardHeader}>
                     <View style={styles.cardHeaderLeft}>
@@ -752,9 +832,12 @@ export const ProductsScreen: React.FC = () => {
                           <Ionicons name="cube-outline" size={24} color="#FFFFFF" />
                         )}
                       </View>
-                      <View>
-                        <Text style={styles.productName}>{item.name}</Text>
-                        <Text style={styles.productCode}>{item.code}</Text>
+                      {/* UI fix (9 Des 2026): bungkus teks supaya nama/kode
+                          menyusut dan terpotong rapi di layar 360px, bukan
+                          mendorong badge status keluar layar. */}
+                      <View style={styles.cardTextWrap}>
+                        <Text style={styles.productName} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>{item.name}</Text>
+                        <Text style={styles.productCode} numberOfLines={1}>{item.code}</Text>
                       </View>
                     </View>
                     {/* WS-3 (paket ke-5): JANGAN pakai StatusBadge di sini — komponen itu
@@ -769,16 +852,16 @@ export const ProductsScreen: React.FC = () => {
                   </View>
 
                   <View style={styles.cardInfoRow}>
-                    <View>
+                    <View style={{ flex: 1, flexShrink: 1, minWidth: 0 }}>
                       <Text style={styles.infoLabel}>Harga Jual</Text>
-                      <Text style={styles.infoValue}>
+                      <Text style={styles.infoValue} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
                         Rp {primaryUnit ? primaryUnit.sellPrice.toLocaleString('id-ID') : '0'}
                         <Text style={styles.unitText}>/{primaryUnit?.unit?.name || 'unit'}</Text>
                       </Text>
                     </View>
-                    <View style={styles.alignRight}>
+                    <View style={[styles.alignRight, { flexShrink: 0 }]}>
                       <Text style={styles.infoLabel}>Stok Saat Ini</Text>
-                      <Text style={[styles.infoValue, isLowStock && { color: Colors.error }]}>
+                      <Text style={[styles.infoValue, isLowStock && { color: Colors.error }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
                         {item.currentStock} {primaryUnit?.unit?.name || 'unit'}
                       </Text>
                     </View>
@@ -803,6 +886,7 @@ export const ProductsScreen: React.FC = () => {
               tintColor={Colors.primaryStart}
             />
           }
+          ListEmptyComponent={renderEmptyList}
           ListFooterComponent={
             loadingMore ? (
               <ActivityIndicator size="small" color={Colors.primary} style={{ padding: 16 }} />
@@ -812,13 +896,26 @@ export const ProductsScreen: React.FC = () => {
       )}
 
       {/* --- DETAIL MODAL --- */}
-      <Modal visible={showDetailModal} transparent animationType="slide">
+      <Modal
+        visible={showDetailModal}
+        transparent
+        animationType="slide"
+        onRequestClose={() => {
+          setShowDetailModal(false);
+          setSelectedProduct(null);
+        }}
+      >
         <View style={styles.modalOverlay}>
           <View style={styles.detailModal}>
             {/* Header — fixed at top */}
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>Detail Produk</Text>
-              <TouchableOpacity onPress={() => setShowDetailModal(false)}>
+              <TouchableOpacity
+                onPress={() => setShowDetailModal(false)}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                accessibilityLabel="Tutup detail produk"
+                accessibilityRole="button"
+              >
                 <Ionicons name="close-circle-outline" size={24} color={Colors.textSecondary} />
               </TouchableOpacity>
             </View>
@@ -826,7 +923,7 @@ export const ProductsScreen: React.FC = () => {
             {/* Scrollable content */}
             {selectedProduct && (
               <ScrollView
-                style={{ maxHeight: SCREEN_HEIGHT * 0.5 }}
+                style={{ maxHeight: screenHeight * 0.5 }}
                 contentContainerStyle={styles.modalContent}
                 showsVerticalScrollIndicator={true}
                 bounces={true}
@@ -854,17 +951,17 @@ export const ProductsScreen: React.FC = () => {
 
                 <View style={styles.detailGroup}>
                   <Text style={styles.detailLabel}>Nama Produk</Text>
-                  <Text style={styles.detailText}>{selectedProduct.name}</Text>
+                  <Text style={styles.detailText} numberOfLines={2} adjustsFontSizeToFit minimumFontScale={0.8}>{selectedProduct.name}</Text>
                 </View>
 
                 <View style={styles.detailGroup}>
                   <Text style={styles.detailLabel}>Kode Produk (SKU)</Text>
-                  <Text style={styles.detailText}>{selectedProduct.code}</Text>
+                  <Text style={styles.detailText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>{selectedProduct.code}</Text>
                 </View>
 
                 <View style={styles.detailGroup}>
                   <Text style={styles.detailLabel}>Barcode</Text>
-                  <Text style={styles.detailText}>{selectedProduct.barcode || '-'}</Text>
+                  <Text style={styles.detailText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>{selectedProduct.barcode || '-'}</Text>
                 </View>
 
                 <View style={styles.detailGroup}>
@@ -892,14 +989,14 @@ export const ProductsScreen: React.FC = () => {
                 <View style={styles.unitsContainer}>
                   {selectedProduct.productUnits?.map((pu) => (
                     <View key={pu.id} style={styles.unitRow}>
-                      <View style={styles.unitLeft}>
+                      <View style={[styles.unitLeft, { flex: 1, flexShrink: 1, minWidth: 0 }]}>
                         <Ionicons name="pricetag-outline" size={16} color={Colors.primaryStart} />
-                        <Text style={styles.unitRowName}>
+                        <Text style={styles.unitRowName} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
                           {pu.unit?.name} {pu.isPrimary && '(Utama)'}
                         </Text>
                       </View>
-                      <View style={styles.unitRight}>
-                        <Text style={styles.unitPriceText}>
+                      <View style={[styles.unitRight, { flexShrink: 0 }]}>
+                        <Text style={styles.unitPriceText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
                           Rp {pu.sellPrice.toLocaleString('id-ID')}
                         </Text>
                         {!isAdmin() ? null : (
@@ -926,6 +1023,9 @@ export const ProductsScreen: React.FC = () => {
                 <TouchableOpacity
                   style={styles.deleteBtn}
                   onPress={() => handleDeleteProduct(selectedProduct)}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  accessibilityLabel="Hapus produk"
+                  accessibilityRole="button"
                 >
                   <Ionicons name="trash-outline" size={20} color={Colors.error} />
                 </TouchableOpacity>
@@ -947,10 +1047,25 @@ export const ProductsScreen: React.FC = () => {
       </Modal>
 
       {/* --- FORM MODAL (ADD / EDIT) --- */}
-      <Modal visible={showFormModal} animationType="slide">
+      <Modal
+        visible={showFormModal}
+        animationType="slide"
+        onRequestClose={() => setShowFormModal(false)}
+      >
         <SafeAreaView style={styles.formContainer}>
+          {/* UI fix (9 Des 2026): KeyboardAvoidingView supaya tombol Simpan
+              tetap terjangkau saat keyboard terbuka. */}
+          <KeyboardAvoidingView
+            style={{ flex: 1 }}
+            behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          >
           <View style={styles.formHeader}>
-            <TouchableOpacity onPress={() => setShowFormModal(false)}>
+            <TouchableOpacity
+              onPress={() => setShowFormModal(false)}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessibilityLabel="Kembali"
+              accessibilityRole="button"
+            >
               <Ionicons name="arrow-back" size={24} color={Colors.textPrimary} />
             </TouchableOpacity>
             <Text style={styles.formHeaderTitle}>
@@ -962,6 +1077,7 @@ export const ProductsScreen: React.FC = () => {
           <ScrollView
             style={{ flex: 1 }}
             contentContainerStyle={styles.formContent}
+            keyboardShouldPersistTaps="handled"
           >
             <View style={styles.inputGroup}>
               <Text style={styles.inputLabel}>Nama Produk *</Text>
@@ -971,6 +1087,8 @@ export const ProductsScreen: React.FC = () => {
                 placeholderTextColor={Colors.textTertiary}
                 value={formName}
                 onChangeText={setFormName}
+                returnKeyType="next"
+                accessibilityLabel="Nama produk"
               />
             </View>
 
@@ -983,10 +1101,14 @@ export const ProductsScreen: React.FC = () => {
                   placeholderTextColor={Colors.textTertiary}
                   value={formBarcode}
                   onChangeText={setFormBarcode}
+                  accessibilityLabel="Barcode produk"
                 />
                 <TouchableOpacity
                   style={{ marginLeft: 12, backgroundColor: Colors.primaryStart + '15', padding: 12, borderRadius: BorderRadius.md }}
                   onPress={openScanner}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  accessibilityLabel="Pindai barcode"
+                  accessibilityRole="button"
                 >
                   <Ionicons name="barcode-outline" size={24} color={Colors.primaryStart} />
                 </TouchableOpacity>
@@ -999,6 +1121,9 @@ export const ProductsScreen: React.FC = () => {
                 <TouchableOpacity
                   style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
                   onPress={() => setShowAddCategoryModal(true)}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  accessibilityLabel="Tambah kategori baru"
+                  accessibilityRole="button"
                 >
                   <Ionicons name="add-circle-outline" size={16} color={Colors.primaryStart} />
                   <Text style={{ fontSize: FontSize.xs, color: Colors.primaryStart, fontWeight: FontWeight.bold }}>+ Kategori</Text>
@@ -1035,6 +1160,9 @@ export const ProductsScreen: React.FC = () => {
                   <TouchableOpacity
                     style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
                     onPress={() => setShowAddSubCategoryModal(true)}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                    accessibilityLabel="Tambah sub-kategori baru"
+                    accessibilityRole="button"
                   >
                     <Ionicons name="add-circle-outline" size={16} color={Colors.primaryStart} />
                     <Text style={{ fontSize: FontSize.xs, color: Colors.primaryStart, fontWeight: FontWeight.bold }}>+ Sub-Kategori</Text>
@@ -1093,6 +1221,9 @@ export const ProductsScreen: React.FC = () => {
                     />
                     <TouchableOpacity
                       onPress={handleRemoveImage}
+                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                      accessibilityLabel="Hapus foto produk"
+                      accessibilityRole="button"
                       style={{
                         position: 'absolute',
                         top: -8,
@@ -1113,6 +1244,9 @@ export const ProductsScreen: React.FC = () => {
                 ) : (
                   <TouchableOpacity
                     onPress={handleSelectImageSource}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                    accessibilityLabel="Tambah foto produk"
+                    accessibilityRole="button"
                     style={{
                       width: 80,
                       height: 80,
@@ -1151,6 +1285,7 @@ export const ProductsScreen: React.FC = () => {
                 keyboardType="numeric"
                 value={formMinStock}
                 onChangeText={setFormMinStock}
+                accessibilityLabel="Batas stok minimum"
               />
             </View>
 
@@ -1164,6 +1299,7 @@ export const ProductsScreen: React.FC = () => {
                 numberOfLines={3}
                 value={formDescription}
                 onChangeText={setFormDescription}
+                accessibilityLabel="Deskripsi produk"
               />
             </View>
 
@@ -1190,6 +1326,9 @@ export const ProductsScreen: React.FC = () => {
                   setTempIsPrimary(formProductUnits.length === 0); // default primary for the first unit
                   setShowAddUnitForm(true);
                 }}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                accessibilityLabel="Tambah satuan penjualan"
+                accessibilityRole="button"
               >
                 <Ionicons name="add-circle-outline" size={18} color={Colors.primaryStart} />
                 <Text style={styles.addUnitBtnText}>Tambah Satuan</Text>
@@ -1217,12 +1356,18 @@ export const ProductsScreen: React.FC = () => {
                         <TouchableOpacity
                           onPress={() => handleEditUnitInForm(item.unitId)}
                           style={styles.removeUnitBtn}
+                          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                          accessibilityLabel={`Ubah satuan ${unitName}`}
+                          accessibilityRole="button"
                         >
                           <Ionicons name="create-outline" size={16} color={Colors.primaryStart} />
                         </TouchableOpacity>
                         <TouchableOpacity
                           onPress={() => handleRemoveUnitFromForm(item.unitId)}
                           style={styles.removeUnitBtn}
+                          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                          accessibilityLabel={`Hapus satuan ${unitName}`}
+                          accessibilityRole="button"
                         >
                           <Ionicons name="trash-outline" size={16} color={Colors.error} />
                         </TouchableOpacity>
@@ -1248,260 +1393,290 @@ export const ProductsScreen: React.FC = () => {
               fullWidth
             />
           </View>
+          </KeyboardAvoidingView>
         </SafeAreaView>
 
-        {/* --- ADD UNIT INNER MODAL --- */}
-        <Modal visible={showAddUnitForm} transparent animationType="fade">
-          <View style={styles.modalOverlay}>
-            <GlassCard padding={24} intensity={70} style={styles.addUnitModalCard}>
-              {/* WS-4 (27 Nov 2026): isi dibungkus ScrollView — 5 grup input +
-                  switch + 2 tombol (±660px); saat keyboard terbuka tombol
-                  "Tambahkan" di bawah tidak terjangkau tanpa scroll. Gap antar
-                  isi pindah ke contentContainerStyle karena GlassCard kini
-                  hanya punya satu anak (ScrollView). */}
-              <ScrollView style={{ flex: 1 }} contentContainerStyle={{ flexGrow: 1, gap: Spacing.md, paddingBottom: 8 }} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
-              <Text style={styles.modalTitle}>Tambah Satuan Penjualan</Text>
+      </Modal>
 
-              <View style={styles.inputGroup}>
-                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <Text style={styles.inputLabel}>Satuan *</Text>
-                  <TouchableOpacity
-                    style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
-                    onPress={() => setShowAddUnitMasterModal(true)}
-                  >
-                    <Ionicons name="add-circle-outline" size={16} color={Colors.primaryStart} />
-                    <Text style={{ fontSize: FontSize.xs, color: Colors.primaryStart, fontWeight: 'bold' }}>+ Satuan Baru</Text>
-                  </TouchableOpacity>
+      {/* --- ADD UNIT INNER MODAL --- */}
+      <Modal visible={showAddUnitForm} transparent animationType="fade" onRequestClose={() => setShowAddUnitForm(false)}>
+        <View style={styles.modalOverlay}>
+          <GlassCard padding={24} intensity={70} style={styles.addUnitModalCard}>
+            {/* WS-4 (27 Nov 2026): isi dibungkus ScrollView — 5 grup input +
+                switch + 2 tombol (±660px); saat keyboard terbuka tombol
+                "Tambahkan" di bawah tidak terjangkau tanpa scroll. Gap antar
+                isi pindah ke contentContainerStyle karena GlassCard kini
+                hanya punya satu anak (ScrollView). */}
+            <ScrollView style={{ flex: 1 }} contentContainerStyle={{ flexGrow: 1, gap: Spacing.md, paddingBottom: 8 }} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+            <Text style={styles.modalTitle}>Tambah Satuan Penjualan</Text>
+
+            <View style={styles.inputGroup}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                <Text style={styles.inputLabel}>Satuan *</Text>
+                <TouchableOpacity
+                  style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
+                  onPress={() => setShowAddUnitMasterModal(true)}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  accessibilityLabel="Buat master satuan baru"
+                  accessibilityRole="button"
+                >
+                  <Ionicons name="add-circle-outline" size={16} color={Colors.primaryStart} />
+                  <Text style={{ fontSize: FontSize.xs, color: Colors.primaryStart, fontWeight: 'bold' }}>+ Satuan Baru</Text>
+                </TouchableOpacity>
+              </View>
+              <View style={styles.pickerWrapper}>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+                  {units.map((u) => (
+                    <TouchableOpacity
+                      key={u.id}
+                      style={[
+                        styles.pickerItem,
+                        tempUnitId === u.id && styles.pickerItemActive,
+                      ]}
+                      onPress={() => setTempUnitId(u.id)}
+                    >
+                      <Text style={[styles.pickerText, tempUnitId === u.id && styles.pickerTextActive]}>
+                        {u.name}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </ScrollView>
+              </View>
+            </View>
+
+            <View style={styles.inputGroup}>
+              <Text style={styles.inputLabel}>Nilai Konversi * (Satuan Utama = 1)</Text>
+              <TextInput
+                style={styles.textInput}
+                keyboardType="numeric"
+                value={tempConversion}
+                onChangeText={handleConversionChange}
+                editable={!tempIsPrimary}
+                accessibilityLabel="Nilai konversi satuan"
+              />
+            </View>
+
+            <View style={styles.inputGroup}>
+              <Text style={styles.inputLabel}>Harga Beli (Rp) *</Text>
+              <TextInput
+                style={styles.textInput}
+                keyboardType="numeric"
+                value={tempBuyPrice}
+                onChangeText={setTempBuyPrice}
+                accessibilityLabel="Harga beli satuan"
+              />
+            </View>
+
+            <View style={styles.inputGroup}>
+              <Text style={styles.inputLabel}>Harga Jual (Rp) *</Text>
+              <TextInput
+                style={styles.textInput}
+                keyboardType="numeric"
+                value={tempSellPrice}
+                onChangeText={setTempSellPrice}
+                accessibilityLabel="Harga jual satuan"
+              />
+            </View>
+
+            <View style={[styles.inputGroup, styles.switchGroup]}>
+              <Text style={styles.inputLabel}>Sebagai Satuan Utama (Primary)</Text>
+              <Switch
+                value={tempIsPrimary}
+                onValueChange={(val) => {
+                  setTempIsPrimary(val);
+                  if (val) setTempConversion('1'); // primary must be 1
+                }}
+              />
+            </View>
+
+            <View style={{ gap: Spacing.sm, marginTop: Spacing.lg }}>
+              <GradientButton
+                title="Tambahkan"
+                onPress={handleAddUnitToForm}
+                variant="primary"
+                fullWidth
+              />
+              <GradientButton
+                title="Batal"
+                onPress={() => setShowAddUnitForm(false)}
+                variant="outline"
+                fullWidth
+              />
+            </View>
+            </ScrollView>
+          </GlassCard>
+        </View>
+      </Modal>
+
+      {/* --- ADD CATEGORY MODAL --- */}
+      <Modal
+        visible={showAddCategoryModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          setShowAddCategoryModal(false);
+          setNewCategoryName('');
+          setNewCategoryDesc('');
+        }}
+      >
+        <View style={styles.modalOverlay}>
+          <GlassCard padding={24} intensity={70} style={styles.addUnitModalCard}>
+            <Text style={styles.modalTitle}>Tambah Kategori Baru</Text>
+
+            <View style={styles.inputGroup}>
+              <Text style={styles.inputLabel}>Nama Kategori *</Text>
+              <TextInput
+                style={styles.textInput}
+                placeholder="Nama kategori baru"
+                placeholderTextColor={Colors.textTertiary}
+                value={newCategoryName}
+                onChangeText={setNewCategoryName}
+                accessibilityLabel="Nama kategori baru"
+              />
+            </View>
+
+            <View style={styles.inputGroup}>
+              <Text style={styles.inputLabel}>Deskripsi (Opsional)</Text>
+              <TextInput
+                style={styles.textInput}
+                placeholder="Keterangan singkat"
+                placeholderTextColor={Colors.textTertiary}
+                value={newCategoryDesc}
+                onChangeText={setNewCategoryDesc}
+                accessibilityLabel="Deskripsi kategori baru"
+              />
+            </View>
+
+            <View style={{ gap: Spacing.sm, marginTop: Spacing.lg }}>
+              <GradientButton
+                title="Simpan Kategori"
+                onPress={handleCreateCategory}
+                loading={savingCategory}
+                variant="primary"
+                fullWidth
+              />
+              <GradientButton
+                title="Batal"
+                onPress={() => {
+                  setShowAddCategoryModal(false);
+                  setNewCategoryName('');
+                  setNewCategoryDesc('');
+                }}
+                variant="outline"
+                fullWidth
+              />
+            </View>
+          </GlassCard>
+        </View>
+      </Modal>
+
+      {/* --- ADD SUB-CATEGORY MODAL --- */}
+      <Modal
+        visible={showAddSubCategoryModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          setShowAddSubCategoryModal(false);
+          setNewSubCategoryName('');
+        }}
+      >
+        <View style={styles.modalOverlay}>
+          <GlassCard padding={24} intensity={70} style={styles.addUnitModalCard}>
+            <Text style={styles.modalTitle}>Tambah Sub-Kategori</Text>
+
+            {(() => {
+              const parentCat = categories.find(c => c.id === formCategory);
+              return (
+                <View style={{ marginBottom: Spacing.xs }}>
+                  <Text style={{ fontSize: FontSize.xs, color: Colors.textTertiary }}>Kategori Utama:</Text>
+                  <Text style={{ fontSize: FontSize.sm, fontWeight: FontWeight.bold, color: Colors.textPrimary }}>
+                    {parentCat ? parentCat.name : '-'}
+                  </Text>
                 </View>
-                <View style={styles.pickerWrapper}>
-                  <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
-                    {units.map((u) => (
-                      <TouchableOpacity
-                        key={u.id}
-                        style={[
-                          styles.pickerItem,
-                          tempUnitId === u.id && styles.pickerItemActive,
-                        ]}
-                        onPress={() => setTempUnitId(u.id)}
-                      >
-                        <Text style={[styles.pickerText, tempUnitId === u.id && styles.pickerTextActive]}>
-                          {u.name}
-                        </Text>
-                      </TouchableOpacity>
-                    ))}
-                  </ScrollView>
-                </View>
-              </View>
+              );
+            })()}
 
-              <View style={styles.inputGroup}>
-                <Text style={styles.inputLabel}>Nilai Konversi * (Satuan Utama = 1)</Text>
-                <TextInput
-                  style={styles.textInput}
-                  keyboardType="numeric"
-                  value={tempConversion}
-                  onChangeText={handleConversionChange}
-                  editable={!tempIsPrimary}
-                />
-              </View>
+            <View style={styles.inputGroup}>
+              <Text style={styles.inputLabel}>Nama Sub-Kategori *</Text>
+              <TextInput
+                style={styles.textInput}
+                placeholder="Nama sub-kategori baru"
+                placeholderTextColor={Colors.textTertiary}
+                value={newSubCategoryName}
+                onChangeText={setNewSubCategoryName}
+                accessibilityLabel="Nama sub-kategori baru"
+              />
+            </View>
 
-              <View style={styles.inputGroup}>
-                <Text style={styles.inputLabel}>Harga Beli (Rp) *</Text>
-                <TextInput
-                  style={styles.textInput}
-                  keyboardType="numeric"
-                  value={tempBuyPrice}
-                  onChangeText={setTempBuyPrice}
-                />
-              </View>
+            <View style={{ gap: Spacing.sm, marginTop: Spacing.lg }}>
+              <GradientButton
+                title="Simpan Sub-Kategori"
+                onPress={handleCreateSubCategory}
+                loading={savingSubCategory}
+                variant="primary"
+                fullWidth
+              />
+              <GradientButton
+                title="Batal"
+                onPress={() => {
+                  setShowAddSubCategoryModal(false);
+                  setNewSubCategoryName('');
+                }}
+                variant="outline"
+                fullWidth
+              />
+            </View>
+          </GlassCard>
+        </View>
+      </Modal>
 
-              <View style={styles.inputGroup}>
-                <Text style={styles.inputLabel}>Harga Jual (Rp) *</Text>
-                <TextInput
-                  style={styles.textInput}
-                  keyboardType="numeric"
-                  value={tempSellPrice}
-                  onChangeText={setTempSellPrice}
-                />
-              </View>
+      {/* --- QUICK ADD UNIT MODAL --- */}
+      <Modal visible={showAddUnitMasterModal} transparent animationType="fade" onRequestClose={() => setShowAddUnitMasterModal(false)}>
+        <View style={styles.modalOverlay}>
+          <GlassCard padding={24} intensity={70} style={styles.addUnitModalCard}>
+            <Text style={styles.modalTitle}>Buat Master Satuan Baru</Text>
 
-              <View style={[styles.inputGroup, styles.switchGroup]}>
-                <Text style={styles.inputLabel}>Sebagai Satuan Utama (Primary)</Text>
-                <Switch
-                  value={tempIsPrimary}
-                  onValueChange={(val) => {
-                    setTempIsPrimary(val);
-                    if (val) setTempConversion('1'); // primary must be 1
-                  }}
-                />
-              </View>
+            <View style={styles.inputGroup}>
+              <Text style={styles.inputLabel}>Nama Satuan *</Text>
+              <TextInput
+                style={styles.textInput}
+                placeholder="Contoh: Lusin, Box, Kg"
+                placeholderTextColor={Colors.textTertiary}
+                value={newUnitName}
+                onChangeText={setNewUnitName}
+                accessibilityLabel="Nama satuan baru"
+              />
+            </View>
 
-              <View style={{ gap: Spacing.sm, marginTop: Spacing.lg }}>
-                <GradientButton
-                  title="Tambahkan"
-                  onPress={handleAddUnitToForm}
-                  variant="primary"
-                  fullWidth
-                />
-                <GradientButton
-                  title="Batal"
-                  onPress={() => setShowAddUnitForm(false)}
-                  variant="outline"
-                  fullWidth
-                />
-              </View>
-              </ScrollView>
-            </GlassCard>
-          </View>
-        </Modal>
+            <View style={styles.inputGroup}>
+              <Text style={styles.inputLabel}>Simbol (Opsional)</Text>
+              <TextInput
+                style={styles.textInput}
+                placeholder="Contoh: lsn, box, kg"
+                placeholderTextColor={Colors.textTertiary}
+                value={newUnitSymbol}
+                onChangeText={setNewUnitSymbol}
+                accessibilityLabel="Simbol satuan baru"
+              />
+            </View>
 
-        {/* --- ADD CATEGORY MODAL --- */}
-        <Modal visible={showAddCategoryModal} transparent animationType="fade">
-          <View style={styles.modalOverlay}>
-            <GlassCard padding={24} intensity={70} style={styles.addUnitModalCard}>
-              <Text style={styles.modalTitle}>Tambah Kategori Baru</Text>
-
-              <View style={styles.inputGroup}>
-                <Text style={styles.inputLabel}>Nama Kategori *</Text>
-                <TextInput
-                  style={styles.textInput}
-                  placeholder="Nama kategori baru"
-                  placeholderTextColor={Colors.textTertiary}
-                  value={newCategoryName}
-                  onChangeText={setNewCategoryName}
-                />
-              </View>
-
-              <View style={styles.inputGroup}>
-                <Text style={styles.inputLabel}>Deskripsi (Opsional)</Text>
-                <TextInput
-                  style={styles.textInput}
-                  placeholder="Keterangan singkat"
-                  placeholderTextColor={Colors.textTertiary}
-                  value={newCategoryDesc}
-                  onChangeText={setNewCategoryDesc}
-                />
-              </View>
-
-              <View style={{ gap: Spacing.sm, marginTop: Spacing.lg }}>
-                <GradientButton
-                  title="Simpan Kategori"
-                  onPress={handleCreateCategory}
-                  loading={savingCategory}
-                  variant="primary"
-                  fullWidth
-                />
-                <GradientButton
-                  title="Batal"
-                  onPress={() => {
-                    setShowAddCategoryModal(false);
-                    setNewCategoryName('');
-                    setNewCategoryDesc('');
-                  }}
-                  variant="outline"
-                  fullWidth
-                />
-              </View>
-            </GlassCard>
-          </View>
-        </Modal>
-
-        {/* --- ADD SUB-CATEGORY MODAL --- */}
-        <Modal visible={showAddSubCategoryModal} transparent animationType="fade">
-          <View style={styles.modalOverlay}>
-            <GlassCard padding={24} intensity={70} style={styles.addUnitModalCard}>
-              <Text style={styles.modalTitle}>Tambah Sub-Kategori</Text>
-
-              {(() => {
-                const parentCat = categories.find(c => c.id === formCategory);
-                return (
-                  <View style={{ marginBottom: Spacing.xs }}>
-                    <Text style={{ fontSize: FontSize.xs, color: Colors.textTertiary }}>Kategori Utama:</Text>
-                    <Text style={{ fontSize: FontSize.sm, fontWeight: FontWeight.bold, color: Colors.textPrimary }}>
-                      {parentCat ? parentCat.name : '-'}
-                    </Text>
-                  </View>
-                );
-              })()}
-
-              <View style={styles.inputGroup}>
-                <Text style={styles.inputLabel}>Nama Sub-Kategori *</Text>
-                <TextInput
-                  style={styles.textInput}
-                  placeholder="Nama sub-kategori baru"
-                  placeholderTextColor={Colors.textTertiary}
-                  value={newSubCategoryName}
-                  onChangeText={setNewSubCategoryName}
-                />
-              </View>
-
-              <View style={{ gap: Spacing.sm, marginTop: Spacing.lg }}>
-                <GradientButton
-                  title="Simpan Sub-Kategori"
-                  onPress={handleCreateSubCategory}
-                  loading={savingSubCategory}
-                  variant="primary"
-                  fullWidth
-                />
-                <GradientButton
-                  title="Batal"
-                  onPress={() => {
-                    setShowAddSubCategoryModal(false);
-                    setNewSubCategoryName('');
-                  }}
-                  variant="outline"
-                  fullWidth
-                />
-              </View>
-            </GlassCard>
-          </View>
-        </Modal>
-
-        {/* --- QUICK ADD UNIT MODAL --- */}
-        <Modal visible={showAddUnitMasterModal} transparent animationType="fade">
-          <View style={styles.modalOverlay}>
-            <GlassCard padding={24} intensity={70} style={styles.addUnitModalCard}>
-              <Text style={styles.modalTitle}>Buat Master Satuan Baru</Text>
-
-              <View style={styles.inputGroup}>
-                <Text style={styles.inputLabel}>Nama Satuan *</Text>
-                <TextInput
-                  style={styles.textInput}
-                  placeholder="Contoh: Lusin, Box, Kg"
-                  placeholderTextColor={Colors.textTertiary}
-                  value={newUnitName}
-                  onChangeText={setNewUnitName}
-                />
-              </View>
-
-              <View style={styles.inputGroup}>
-                <Text style={styles.inputLabel}>Simbol (Opsional)</Text>
-                <TextInput
-                  style={styles.textInput}
-                  placeholder="Contoh: lsn, box, kg"
-                  placeholderTextColor={Colors.textTertiary}
-                  value={newUnitSymbol}
-                  onChangeText={setNewUnitSymbol}
-                />
-              </View>
-
-              <View style={{ gap: Spacing.sm, marginTop: Spacing.lg }}>
-                <GradientButton
-                  title="Simpan Satuan"
-                  onPress={handleCreateUnitMaster}
-                  loading={savingUnit}
-                  variant="primary"
-                  fullWidth
-                />
-                <GradientButton
-                  title="Batal"
-                  onPress={() => setShowAddUnitMasterModal(false)}
-                  variant="outline"
-                  fullWidth
-                />
-              </View>
-            </GlassCard>
-          </View>
-        </Modal>
+            <View style={{ gap: Spacing.sm, marginTop: Spacing.lg }}>
+              <GradientButton
+                title="Simpan Satuan"
+                onPress={handleCreateUnitMaster}
+                loading={savingUnit}
+                variant="primary"
+                fullWidth
+              />
+              <GradientButton
+                title="Batal"
+                onPress={() => setShowAddUnitMasterModal(false)}
+                variant="outline"
+                fullWidth
+              />
+            </View>
+          </GlassCard>
+        </View>
       </Modal>
 
       {/* --- SCANNER MODAL --- */}
@@ -1590,6 +1765,24 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  // UI fix (9 Des 2026): tampilan daftar kosong / gagal muat (ListEmptyComponent).
+  emptyBox: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 48,
+    gap: 12,
+  },
+  emptyTitle: {
+    fontSize: FontSize.lg,
+    fontWeight: FontWeight.bold,
+    color: Colors.textPrimary,
+    textAlign: 'center',
+  },
+  emptyDesc: {
+    fontSize: FontSize.sm,
+    color: Colors.textSecondary,
+    textAlign: 'center',
+  },
   listContainer: {
     padding: Spacing.lg,
     gap: Spacing.md,
@@ -1606,9 +1799,18 @@ const styles = StyleSheet.create({
     paddingBottom: Spacing.md,
   },
   cardHeaderLeft: {
+    flex: 1,
+    flexShrink: 1,
+    minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
     gap: Spacing.md,
+  },
+  // UI fix (9 Des 2026): teks nama/kode boleh menyusut di layar sempit.
+  cardTextWrap: {
+    flex: 1,
+    flexShrink: 1,
+    minWidth: 0,
   },
   iconBg: {
     width: 40,
@@ -1622,13 +1824,16 @@ const styles = StyleSheet.create({
     fontSize: FontSize.md,
     fontWeight: FontWeight.bold,
     color: Colors.textPrimary,
+    flexShrink: 1,
   },
   productCode: {
     fontSize: FontSize.xs,
     color: Colors.textTertiary,
     marginTop: 2,
+    flexShrink: 1,
   },
   activeBadge: {
+    flexShrink: 0,
     borderWidth: 1,
     paddingHorizontal: 8,
     paddingVertical: 3,
@@ -1752,6 +1957,7 @@ const styles = StyleSheet.create({
     fontSize: FontSize.sm,
     fontWeight: FontWeight.bold,
     color: Colors.textPrimary,
+    flexShrink: 1,
   },
   unitRight: {},
   unitPriceText: {
@@ -1886,6 +2092,9 @@ const styles = StyleSheet.create({
     borderRadius: BorderRadius.md,
   },
   formUnitCardLeft: {
+    flex: 1,
+    flexShrink: 1,
+    minWidth: 0,
     gap: 2,
   },
   formUnitCardTitle: {

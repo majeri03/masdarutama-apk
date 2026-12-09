@@ -54,8 +54,10 @@ class DeviceSettingsErrorBoundary extends Component<ErrorBoundaryProps, ErrorBou
             {this.state.errorMessage}
           </Text>
           <TouchableOpacity
-            style={{ marginTop: 20, backgroundColor: Colors.primaryStart, paddingHorizontal: 20, paddingVertical: 10, borderRadius: BorderRadius.md }}
+            style={{ marginTop: 20, backgroundColor: Colors.primaryStart, paddingHorizontal: 20, paddingVertical: 12, minHeight: 48, borderRadius: BorderRadius.md }}
             onPress={() => this.setState({ hasError: false, errorMessage: '' })}
+            accessibilityRole="button"
+            accessibilityLabel="Coba lagi memuat pengaturan perangkat"
           >
             <Text style={{ color: '#fff', fontWeight: 'bold' }}>Coba Lagi</Text>
           </TouchableOpacity>
@@ -76,6 +78,10 @@ const DeviceSettingsContent: React.FC = () => {
   const [usbDevices, setUsbDevices] = useState<any[]>([]);
   const [bleError, setBleError] = useState<string | null>(null);
   const [permGranted, setPermGranted] = useState(true);
+  // UI-134 (kat. D): menghubungkan printer dulu memakai flag `scanning`
+  // yang sama — kartu Bluetooth menampilkan "Sedang mencari perangkat..."
+  // padahal sedang menghubungkan. Sekarang ada flag sendiri.
+  const [connecting, setConnecting] = useState(false);
   // WS-2: true di Android 14+ — modul USB library tidak boleh disentuh di
   // OS ini (init-nya melempar SecurityException yang mematikan aplikasi).
   // Kartu USB menampilkan penjelasan, bukan spinner / daftar kosong.
@@ -273,7 +279,8 @@ const DeviceSettingsContent: React.FC = () => {
   };
 
   const handleConnect = async (type: PrinterType, device: any) => {
-    setScanning(true);
+    if (connecting) return;
+    setConnecting(true);
     try {
       const printerToConnect = {
         type,
@@ -292,7 +299,7 @@ const DeviceSettingsContent: React.FC = () => {
     } catch (e) {
       AppToast.error('Gagal', 'Terjadi kesalahan saat menghubungkan');
     } finally {
-      setScanning(false);
+      setConnecting(false);
     }
   };
 
@@ -327,7 +334,13 @@ const DeviceSettingsContent: React.FC = () => {
     <SafeAreaView style={styles.container}>
       {/* Header - always visible, no blank */}
       <View style={styles.header}>
-        <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backBtn}>
+        <TouchableOpacity
+          onPress={() => navigation.goBack()}
+          style={styles.backBtn}
+          hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+          accessibilityRole="button"
+          accessibilityLabel="Kembali"
+        >
           <Ionicons name="arrow-back" size={24} color={Colors.textPrimary} />
         </TouchableOpacity>
         <Text style={styles.headerTitle}>PENGATURAN PERANGKAT</Text>
@@ -335,6 +348,9 @@ const DeviceSettingsContent: React.FC = () => {
           onPress={scanDevices}
           style={styles.scanBtn}
           disabled={scanning || initializing}
+          hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+          accessibilityRole="button"
+          accessibilityLabel="Pindai ulang perangkat printer"
         >
           <Ionicons
             name="refresh"
@@ -361,6 +377,9 @@ const DeviceSettingsContent: React.FC = () => {
           <TouchableOpacity
             style={styles.loadErrorRetryBtn}
             onPress={() => requestPermissionsAndInit()}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            accessibilityRole="button"
+            accessibilityLabel="Coba lagi memuat pengaturan perangkat"
           >
             <Text style={styles.loadErrorRetryBtnText}>Coba Lagi</Text>
           </TouchableOpacity>
@@ -377,6 +396,9 @@ const DeviceSettingsContent: React.FC = () => {
           <TouchableOpacity
             style={styles.permSettingsBtn}
             onPress={() => Linking.openSettings()}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            accessibilityRole="button"
+            accessibilityLabel="Buka pengaturan aplikasi"
           >
             <Text style={styles.permSettingsBtnText}>Buka Pengaturan Aplikasi</Text>
           </TouchableOpacity>
@@ -409,10 +431,16 @@ const DeviceSettingsContent: React.FC = () => {
                 />
               </View>
               <View style={{ flex: 1 }}>
-                <Text style={styles.activeName}>{activePrinter.device_name}</Text>
+                <Text style={styles.activeName} numberOfLines={1}>{activePrinter.device_name}</Text>
                 <Text style={styles.activeType}>Tipe: {activePrinter.type}</Text>
               </View>
-              <TouchableOpacity onPress={handleDisconnect} style={styles.disconnectBtn}>
+              <TouchableOpacity
+                onPress={handleDisconnect}
+                style={styles.disconnectBtn}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                accessibilityRole="button"
+                accessibilityLabel={`Putuskan printer ${activePrinter.device_name}`}
+              >
                 <Text style={styles.disconnectTxt}>Putus</Text>
               </TouchableOpacity>
             </View>
@@ -427,6 +455,8 @@ const DeviceSettingsContent: React.FC = () => {
             style={[styles.testBtn, !activePrinter && { opacity: 0.5 }]}
             onPress={handleTestPrint}
             disabled={!activePrinter}
+            accessibilityRole="button"
+            accessibilityLabel="Test print"
           >
             <Ionicons name="print-outline" size={16} color={Colors.textPrimary} />
             <Text style={styles.testBtnTxt}>Test Print</Text>
@@ -439,7 +469,7 @@ const DeviceSettingsContent: React.FC = () => {
           <Text style={styles.descText}>
             Gunakan opsi ini jika Anda menggunakan printer Wi-Fi (AirPrint / Cloud Print) atau ingin menyimpan invoice sebagai PDF bawaan sistem.
           </Text>
-          <TouchableOpacity style={styles.connectBtn} onPress={setSystemPrinter}>
+          <TouchableOpacity style={styles.connectBtn} onPress={setSystemPrinter} accessibilityRole="button" accessibilityLabel="Pilih printer sistem">
             <Ionicons name="print-outline" size={16} color={Colors.primaryStart} />
             <Text style={styles.connectBtnTxt}>Pilih Printer Sistem</Text>
           </TouchableOpacity>
@@ -463,7 +493,12 @@ const DeviceSettingsContent: React.FC = () => {
               <Text style={styles.bleOffDesc}>
                 Hidupkan Bluetooth di HP Anda agar printer dapat terdeteksi. Pastikan juga printer sudah di-pairing melalui Pengaturan Bluetooth HP.
               </Text>
-              <TouchableOpacity style={styles.openSettingsBtn} onPress={openBluetoothSettings}>
+              <TouchableOpacity
+                style={styles.openSettingsBtn}
+                onPress={openBluetoothSettings}
+                accessibilityRole="button"
+                accessibilityLabel="Buka pengaturan Bluetooth"
+              >
                 <Ionicons name="settings-outline" size={16} color="#FFFFFF" />
                 <Text style={styles.openSettingsBtnText}>Buka Pengaturan Bluetooth</Text>
               </TouchableOpacity>
@@ -473,6 +508,8 @@ const DeviceSettingsContent: React.FC = () => {
                   // Minta ulang izin sungguhan — jangan pura-pura izin sudah ada.
                   requestPermissionsAndInit();
                 }}
+                accessibilityRole="button"
+                accessibilityLabel="Coba scan ulang printer Bluetooth"
               >
                 <Ionicons name="refresh-outline" size={16} color="#FFFFFF" />
                 <Text style={styles.openSettingsBtnText}>Coba Scan Ulang</Text>
@@ -488,6 +525,11 @@ const DeviceSettingsContent: React.FC = () => {
               <ActivityIndicator size="small" color={Colors.primaryStart} />
               <Text style={styles.scanningText}>Sedang mencari perangkat Bluetooth...</Text>
             </View>
+          ) : connecting ? (
+            <View style={styles.scanningBox}>
+              <ActivityIndicator size="small" color={Colors.primaryStart} />
+              <Text style={styles.scanningText}>Menghubungkan ke printer...</Text>
+            </View>
           ) : bleDevices.length === 0 ? (
             <Text style={styles.emptyText}>
               Tidak ada perangkat Bluetooth printer terdeteksi. Pastikan printer sudah di-pairing dan dinyalakan.
@@ -497,14 +539,18 @@ const DeviceSettingsContent: React.FC = () => {
               <View key={dev?.inner_mac_address || i} style={styles.deviceRow}>
                 <View style={styles.deviceInfo}>
                   <Ionicons name="bluetooth" size={16} color={Colors.info} />
-                  <View>
-                    <Text style={styles.deviceName}>{dev?.device_name || 'Printer Bluetooth'}</Text>
-                    <Text style={styles.deviceMac}>{dev?.inner_mac_address || '-'}</Text>
+                  <View style={styles.deviceText}>
+                    <Text style={styles.deviceName} numberOfLines={1}>{dev?.device_name || 'Printer Bluetooth'}</Text>
+                    <Text style={styles.deviceMac} numberOfLines={1}>{dev?.inner_mac_address || '-'}</Text>
                   </View>
                 </View>
                 <TouchableOpacity
                   style={styles.connectBtnSm}
                   onPress={() => handleConnect('BLE', dev)}
+                  disabled={connecting}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Hubungkan printer ${dev?.device_name || 'Bluetooth'}`}
                 >
                   <Text style={styles.connectBtnTxtSm}>Hubungkan</Text>
                 </TouchableOpacity>
@@ -541,14 +587,18 @@ const DeviceSettingsContent: React.FC = () => {
               <View key={dev?.vendor_id || i} style={styles.deviceRow}>
                 <View style={styles.deviceInfo}>
                   <Ionicons name="hardware-chip-outline" size={16} color={Colors.textSecondary} />
-                  <View>
-                    <Text style={styles.deviceName}>{dev?.device_name || 'Printer USB'}</Text>
-                    <Text style={styles.deviceMac}>VID: {dev?.vendor_id || '-'}</Text>
+                  <View style={styles.deviceText}>
+                    <Text style={styles.deviceName} numberOfLines={1}>{dev?.device_name || 'Printer USB'}</Text>
+                    <Text style={styles.deviceMac} numberOfLines={1}>VID: {dev?.vendor_id || '-'}</Text>
                   </View>
                 </View>
                 <TouchableOpacity
                   style={styles.connectBtnSm}
                   onPress={() => handleConnect('USB', dev)}
+                  disabled={connecting}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Hubungkan printer ${dev?.device_name || 'USB'}`}
                 >
                   <Text style={styles.connectBtnTxtSm}>Hubungkan</Text>
                 </TouchableOpacity>
@@ -594,8 +644,8 @@ const styles = StyleSheet.create({
     borderColor: Colors.border,
     paddingHorizontal: Spacing.lg,
   },
-  backBtn: { padding: 4 },
-  scanBtn: { padding: 4 },
+  backBtn: { padding: 12 },
+  scanBtn: { padding: 12 },
   headerTitle: {
     fontSize: FontSize.md,
     fontWeight: FontWeight.bold,
@@ -636,7 +686,8 @@ const styles = StyleSheet.create({
   permSettingsBtn: {
     backgroundColor: Colors.warning,
     paddingHorizontal: 10,
-    paddingVertical: 6,
+    paddingVertical: 8,
+    minHeight: 36,
     borderRadius: BorderRadius.sm,
   },
   permSettingsBtnText: {
@@ -663,7 +714,8 @@ const styles = StyleSheet.create({
   loadErrorRetryBtn: {
     backgroundColor: Colors.error,
     paddingHorizontal: 10,
-    paddingVertical: 6,
+    paddingVertical: 8,
+    minHeight: 36,
     borderRadius: BorderRadius.sm,
   },
   loadErrorRetryBtnText: {
@@ -727,7 +779,8 @@ const styles = StyleSheet.create({
   disconnectBtn: {
     backgroundColor: Colors.error,
     paddingHorizontal: 12,
-    paddingVertical: 6,
+    paddingVertical: 8,
+    minHeight: 36,
     borderRadius: BorderRadius.sm,
   },
   disconnectTxt: {
@@ -744,6 +797,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: Colors.border,
     padding: 12,
+    minHeight: 48,
     borderRadius: BorderRadius.md,
   },
   testBtnTxt: {
@@ -803,7 +857,8 @@ const styles = StyleSheet.create({
     gap: 8,
     backgroundColor: Colors.warning,
     paddingHorizontal: Spacing.lg,
-    paddingVertical: 10,
+    paddingVertical: 12,
+    minHeight: 48,
     borderRadius: BorderRadius.md,
     marginTop: Spacing.sm,
   },
@@ -836,6 +891,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+    flex: 1,
+  },
+  // UI-132 (kat. B): wadah teks perangkat harus flex — nama printer
+  // panjang dulu mendesak tombol "Hubungkan" keluar layar.
+  deviceText: {
+    flex: 1,
   },
   deviceName: {
     fontSize: FontSize.sm,
@@ -850,7 +911,8 @@ const styles = StyleSheet.create({
   connectBtnSm: {
     backgroundColor: Colors.primaryStart,
     paddingHorizontal: 12,
-    paddingVertical: 6,
+    paddingVertical: 8,
+    minHeight: 36,
     borderRadius: BorderRadius.sm,
   },
   connectBtnTxtSm: {
@@ -867,6 +929,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: Colors.primaryStart,
     padding: 12,
+    minHeight: 48,
     borderRadius: BorderRadius.md,
     alignSelf: 'stretch',
   },

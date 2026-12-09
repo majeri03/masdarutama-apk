@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { StatusBar } from 'expo-status-bar';
-import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { View, Text, StyleSheet, TouchableOpacity, Animated, Easing, Vibration, Image, LogBox } from 'react-native';
 import { NavigationContainer, DefaultTheme, useNavigation } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
@@ -63,12 +63,20 @@ import { PENDING_NOTIF_KEY } from './src/constants/api';
 const Stack = createNativeStackNavigator();
 const Tab = createBottomTabNavigator();
 
+// UI-012: tombol header hanya 32dp (ikon 24 + padding 4). hitSlop
+// memperbesar area sentuh ke 48dp tanpa mengubah tampilan header.
+const HEADER_HIT_SLOP = { top: 12, bottom: 12, left: 12, right: 12 };
+
 // Burger Button for Main Tabs
 const HeaderBurgerButton: React.FC = () => {
   const openSidebar = useSidebarStore((state) => state.openSidebar);
   return (
     <TouchableOpacity
       onPress={openSidebar}
+      hitSlop={HEADER_HIT_SLOP}
+      accessible
+      accessibilityRole="button"
+      accessibilityLabel="Buka menu"
       style={{ marginLeft: 16, padding: 4 }}
     >
       <Ionicons name="menu-outline" size={24} color={Colors.textPrimary} />
@@ -82,6 +90,10 @@ const HeaderBackButton: React.FC = () => {
   return (
     <TouchableOpacity
       onPress={() => navigation.navigate('Dashboard')}
+      hitSlop={HEADER_HIT_SLOP}
+      accessible
+      accessibilityRole="button"
+      accessibilityLabel="Kembali ke Beranda"
       style={{ marginLeft: 16, padding: 4 }}
     >
       <Ionicons name="arrow-back-outline" size={24} color={Colors.textPrimary} />
@@ -121,6 +133,10 @@ const HeaderNotificationButton: React.FC = () => {
   return (
     <TouchableOpacity
       onPress={() => navigation.navigate('NotificationCenter')}
+      hitSlop={HEADER_HIT_SLOP}
+      accessible
+      accessibilityRole="button"
+      accessibilityLabel={`Notifikasi${unreadCount > 0 ? `, ${unreadCount} belum dibaca` : ''}`}
       style={{ marginRight: 16, padding: 4, position: 'relative' }}
     >
       <Ionicons name="notifications-outline" size={24} color={Colors.textPrimary} />
@@ -152,6 +168,12 @@ const MainTabNavigator = () => {
   const allowedPages = useAuthStore((state) => state.allowedPages);
   const user = useAuthStore((state) => state.user);
   const hasMinRole = useAuthStore((state) => state.hasMinRole);
+  // UI-011: tab bar dulu mengabaikan safe-area bawah (height 64 +
+  // paddingBottom 10 tetap) sehingga di HP gesture-navigation label tab
+  // menempel ke bilah gesture. Tinggi + padding kini mengikuti inset.
+  const insets = useSafeAreaInsets();
+  const tabBarHeight = 64 + insets.bottom;
+  const tabBarPaddingBottom = 10 + insets.bottom;
 
   const isAllowed = (pageKey: string) => {
     if (user?.role === 'SUPER_ADMIN') return true;
@@ -190,8 +212,8 @@ const MainTabNavigator = () => {
           backgroundColor: 'rgba(255, 255, 255, 0.88)',  // WS-6: dulu Colors.surface solid
           borderTopWidth: 1,
           borderTopColor: Colors.border,
-          height: 64,
-          paddingBottom: 10,
+          height: tabBarHeight,
+          paddingBottom: tabBarPaddingBottom,
           paddingTop: 8,
           // Shadow iOS halus
           shadowColor: '#64748B',  // WS-9: abu netral, dulu ungu #6C63FF

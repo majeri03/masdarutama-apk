@@ -39,7 +39,9 @@ const GRADIENTS: Record<string, readonly [string, string]> = {
 };
 
 const SIZES = {
-  sm: { height: 36, paddingH: 14, fontSize: FontSize.sm },
+  // UI-004: sm dulu 36 — di bawah target sentuh 48dp. 44 adalah kompromi
+  // (tetap ringkas, tapi jauh lebih mudah diketuk).
+  sm: { height: 44, paddingH: 14, fontSize: FontSize.sm },
   md: { height: 48, paddingH: 20, fontSize: FontSize.md },
   lg: { height: 56, paddingH: 28, fontSize: FontSize.lg },
 };
@@ -92,6 +94,8 @@ export const GradientButton: React.FC<GradientButtonProps> = ({
                 { fontSize: sizeConfig.fontSize },
                 textStyle,
               ]}
+              numberOfLines={1}
+              ellipsizeMode="tail"
             >
               {title}
             </Text>
@@ -140,6 +144,8 @@ export const GradientButton: React.FC<GradientButtonProps> = ({
                 { fontSize: sizeConfig.fontSize },
                 textStyle,
               ]}
+              numberOfLines={1}
+              ellipsizeMode="tail"
             >
               {title}
             </Text>

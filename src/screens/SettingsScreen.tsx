@@ -32,6 +32,11 @@ export const SettingsScreen: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [storeSettings, setStoreSettings] = useState<StoreSetting | null>(null);
+  // UI-121 (kat. D): gagal jaringan dulu tampil seperti "tidak ada info
+  // toko" (seksi hilang diam-diam). Sekarang ada banner error + Coba Lagi.
+  const [loadError, setLoadError] = useState(false);
+  // UI-125 (kat. E): avatar dari URL bisa rusak (404) — tampil kotak kosong.
+  const [avatarBroken, setAvatarBroken] = useState(false);
 
   // Fetch store settings
   const fetchSettings = useCallback(async (): Promise<boolean> => {
@@ -39,11 +44,14 @@ export const SettingsScreen: React.FC = () => {
       const res = await api.get(API_ENDPOINTS.STORE_SETTINGS);
       if (res.data?.success && res.data?.data) {
         setStoreSettings(res.data.data);
+        setLoadError(false);
         return true;
       }
+      setLoadError(true);
       return false;
     } catch (e) {
       console.warn('[SETTINGS] Error fetching settings:', e);
+      setLoadError(true);
       return false;
     } finally {
       setLoading(false);
@@ -132,6 +140,25 @@ export const SettingsScreen: React.FC = () => {
           <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Colors.primaryStart} />
         }
       >
+        {/* UI-121 (kat. D): banner error + Coba Lagi kalau info toko gagal dimuat. */}
+        {loadError && !storeSettings && (
+          <View style={styles.loadErrorBanner} accessibilityRole="alert">
+            <Ionicons name="alert-circle-outline" size={18} color={Colors.error} />
+            <Text style={styles.loadErrorText} numberOfLines={2}>
+              Info toko gagal dimuat. Periksa koneksi internet.
+            </Text>
+            <TouchableOpacity
+              style={styles.loadErrorRetryBtn}
+              onPress={() => { setLoading(true); fetchSettings(); }}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessibilityRole="button"
+              accessibilityLabel="Coba lagi memuat info toko"
+            >
+              <Text style={styles.loadErrorRetryBtnText}>Coba Lagi</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
         {/* STORE INFO BANNER — WS-7: tanpa tinted, kaca putih bersih sama
             seperti kartu lain di Settings. Varian tinted (merah 0.08 di atas
             BlurView) terbaca abu di Android dan diduga penyebab kartu ini
@@ -147,9 +174,9 @@ export const SettingsScreen: React.FC = () => {
                 />
               </View>
               <View style={styles.storeInfoText}>
-                <Text style={styles.storeName}>{storeSettings.name}</Text>
+                <Text style={styles.storeName} numberOfLines={2}>{storeSettings.name}</Text>
                 {storeSettings.tagline && (
-                  <Text style={styles.storeTagline}>{storeSettings.tagline}</Text>
+                  <Text style={styles.storeTagline} numberOfLines={2}>{storeSettings.tagline}</Text>
                 )}
                 {storeSettings.address && (
                   <Text style={styles.storeAddress} numberOfLines={1}>
@@ -157,7 +184,7 @@ export const SettingsScreen: React.FC = () => {
                   </Text>
                 )}
                 {storeSettings.phone && (
-                  <Text style={styles.storeAddress}>
+                  <Text style={styles.storeAddress} numberOfLines={1}>
                     <Ionicons name="call-outline" size={11} color={Colors.textTertiary} /> {storeSettings.phone}
                   </Text>
                 )}
@@ -175,19 +202,25 @@ export const SettingsScreen: React.FC = () => {
           <TouchableOpacity
             activeOpacity={0.85}
             onPress={() => navigation.navigate('Profile')}
+            accessibilityRole="button"
+            accessibilityLabel="Buka profil akun"
           >
             <GlassCard padding={20}>
               <View style={styles.profileHeader}>
-                {user?.avatarUrl ? (
-                  <Image source={{ uri: user.avatarUrl }} style={styles.avatarImage} />
+                {user?.avatarUrl && !avatarBroken ? (
+                  <Image
+                    source={{ uri: user.avatarUrl }}
+                    style={styles.avatarImage}
+                    onError={() => setAvatarBroken(true)}
+                  />
                 ) : (
                   <View style={styles.avatar}>
                     <Text style={styles.avatarText}>{user?.name?.charAt(0) || 'U'}</Text>
                   </View>
                 )}
                 <View style={styles.profileInfo}>
-                  <Text style={styles.profileName}>{user?.name || 'Kasir 1'}</Text>
-                  <Text style={styles.profileEmail}>{user?.email || 'kasir1@example.com'}</Text>
+                  <Text style={styles.profileName} numberOfLines={1}>{user?.name || 'Kasir 1'}</Text>
+                  <Text style={styles.profileEmail} numberOfLines={1}>{user?.email || 'kasir1@example.com'}</Text>
                   <View style={styles.roleBadge}>
                     <Text style={styles.roleText}>{user?.role || 'KASIR'}</Text>
                   </View>
@@ -202,14 +235,23 @@ export const SettingsScreen: React.FC = () => {
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>Pengaturan Aplikasi</Text>
           <GlassCard padding={0}>
-            <View style={styles.settingItem}>
+            {/* UI-124 (kat. C): seluruh baris bisa diketuk untuk mengubah
+                sakelar — sebelumnya hanya sakelar kecilnya yang bisa ditekan. */}
+            <TouchableOpacity
+              style={styles.settingItem}
+              activeOpacity={0.7}
+              onPress={() => toggleUsePrinter(!usePrinter)}
+              accessibilityRole="switch"
+              accessibilityState={{ checked: usePrinter }}
+              accessibilityLabel="Koneksi Printer Bluetooth"
+            >
               <View style={styles.settingItemLeft}>
                 <View style={[styles.iconBox, { backgroundColor: Colors.primaryStart + '18' }]}>
                   <Ionicons name="print-outline" size={20} color={Colors.primaryStart} />
                 </View>
-                <View>
+                <View style={styles.settingText}>
                   <Text style={styles.settingLabel}>Koneksi Printer Bluetooth</Text>
-                  <Text style={styles.settingDesc}>Gunakan printer thermal untuk struk</Text>
+                  <Text style={styles.settingDesc} numberOfLines={2}>Gunakan printer thermal untuk struk</Text>
                 </View>
               </View>
               <Switch
@@ -218,18 +260,25 @@ export const SettingsScreen: React.FC = () => {
                 trackColor={{ false: Colors.border, true: Colors.primaryStart }}
                 thumbColor="#fff"
               />
-            </View>
+            </TouchableOpacity>
 
             <View style={styles.divider} />
 
-            <View style={styles.settingItem}>
+            <TouchableOpacity
+              style={styles.settingItem}
+              activeOpacity={0.7}
+              onPress={() => togglePrintReceipt(!printReceipt)}
+              accessibilityRole="switch"
+              accessibilityState={{ checked: printReceipt }}
+              accessibilityLabel="Cetak Struk Otomatis"
+            >
               <View style={styles.settingItemLeft}>
                 <View style={[styles.iconBox, { backgroundColor: Colors.success + '18' }]}>
                   <Ionicons name="document-text-outline" size={20} color={Colors.success} />
                 </View>
-                <View>
+                <View style={styles.settingText}>
                   <Text style={styles.settingLabel}>Cetak Struk Otomatis</Text>
-                  <Text style={styles.settingDesc}>Langsung cetak setelah pembayaran</Text>
+                  <Text style={styles.settingDesc} numberOfLines={2}>Langsung cetak setelah pembayaran</Text>
                 </View>
               </View>
               <Switch
@@ -238,18 +287,23 @@ export const SettingsScreen: React.FC = () => {
                 trackColor={{ false: Colors.border, true: Colors.success }}
                 thumbColor="#fff"
               />
-            </View>
+            </TouchableOpacity>
 
             <View style={styles.divider} />
 
-            <TouchableOpacity style={styles.settingItem} onPress={handleSync}>
+            <TouchableOpacity
+              style={styles.settingItem}
+              onPress={handleSync}
+              accessibilityRole="button"
+              accessibilityLabel="Sinkronisasi Data"
+            >
               <View style={styles.settingItemLeft}>
                 <View style={[styles.iconBox, { backgroundColor: Colors.warning + '18' }]}>
                   <Ionicons name="sync-outline" size={20} color={Colors.warning} />
                 </View>
-                <View>
+                <View style={styles.settingText}>
                   <Text style={styles.settingLabel}>Sinkronisasi Data</Text>
-                  <Text style={styles.settingDesc}>Perbarui info toko dari server</Text>
+                  <Text style={styles.settingDesc} numberOfLines={2}>Perbarui info toko dari server</Text>
                 </View>
               </View>
               <Ionicons name="chevron-forward" size={20} color={Colors.textTertiary} />
@@ -257,14 +311,19 @@ export const SettingsScreen: React.FC = () => {
 
             <View style={styles.divider} />
 
-            <TouchableOpacity style={styles.settingItem} onPress={() => navigation.navigate('DeviceSettings')}>
+            <TouchableOpacity
+              style={styles.settingItem}
+              onPress={() => navigation.navigate('DeviceSettings')}
+              accessibilityRole="button"
+              accessibilityLabel="Pengaturan Perangkat"
+            >
               <View style={styles.settingItemLeft}>
                 <View style={[styles.iconBox, { backgroundColor: Colors.info + '18' }]}>
                   <Ionicons name="hardware-chip-outline" size={20} color={Colors.info} />
                 </View>
-                <View>
+                <View style={styles.settingText}>
                   <Text style={styles.settingLabel}>Pengaturan Perangkat</Text>
-                  <Text style={styles.settingDesc}>Printer Bluetooth, USB, & Scanner</Text>
+                  <Text style={styles.settingDesc} numberOfLines={2}>Printer Bluetooth, USB, & Scanner</Text>
                 </View>
               </View>
               <Ionicons name="chevron-forward" size={20} color={Colors.textTertiary} />
@@ -272,14 +331,19 @@ export const SettingsScreen: React.FC = () => {
 
             <View style={styles.divider} />
 
-            <TouchableOpacity style={styles.settingItem} onPress={() => navigation.navigate('InvoiceLayout')}>
+            <TouchableOpacity
+              style={styles.settingItem}
+              onPress={() => navigation.navigate('InvoiceLayout')}
+              accessibilityRole="button"
+              accessibilityLabel="Desain dan Layout Invoice"
+            >
               <View style={styles.settingItemLeft}>
                 <View style={[styles.iconBox, { backgroundColor: Colors.primaryStart + '18' }]}>
                   <Ionicons name="color-palette-outline" size={20} color={Colors.primaryStart} />
                 </View>
-                <View>
+                <View style={styles.settingText}>
                   <Text style={styles.settingLabel}>Desain & Layout Invoice</Text>
-                  <Text style={styles.settingDesc}>Atur ukuran struk thermal, A4, & surat jalan</Text>
+                  <Text style={styles.settingDesc} numberOfLines={2}>Atur ukuran struk thermal, A4, & surat jalan</Text>
                 </View>
               </View>
               <Ionicons name="chevron-forward" size={20} color={Colors.textTertiary} />
@@ -287,14 +351,19 @@ export const SettingsScreen: React.FC = () => {
 
             <View style={styles.divider} />
 
-            <TouchableOpacity style={styles.settingItem} onPress={() => navigation.navigate('Delivery')}>
+            <TouchableOpacity
+              style={styles.settingItem}
+              onPress={() => navigation.navigate('Delivery')}
+              accessibilityRole="button"
+              accessibilityLabel="Surat Jalan dan Pengiriman"
+            >
               <View style={styles.settingItemLeft}>
                 <View style={[styles.iconBox, { backgroundColor: Colors.info + '18' }]}>
                   <Ionicons name="paper-plane-outline" size={20} color={Colors.info} />
                 </View>
-                <View>
+                <View style={styles.settingText}>
                   <Text style={styles.settingLabel}>Surat Jalan & Pengiriman</Text>
-                  <Text style={styles.settingDesc}>Kirim pesanan dan kelola status kurir</Text>
+                  <Text style={styles.settingDesc} numberOfLines={2}>Kirim pesanan dan kelola status kurir</Text>
                 </View>
               </View>
               <Ionicons name="chevron-forward" size={20} color={Colors.textTertiary} />
@@ -302,14 +371,19 @@ export const SettingsScreen: React.FC = () => {
 
             <View style={styles.divider} />
 
-            <TouchableOpacity style={styles.settingItem} onPress={() => navigation.navigate('Purchase')}>
+            <TouchableOpacity
+              style={styles.settingItem}
+              onPress={() => navigation.navigate('Purchase')}
+              accessibilityRole="button"
+              accessibilityLabel="Purchase Order Barang"
+            >
               <View style={styles.settingItemLeft}>
                 <View style={[styles.iconBox, { backgroundColor: Colors.warning + '18' }]}>
                   <Ionicons name="cart-outline" size={20} color={Colors.warning} />
                 </View>
-                <View>
+                <View style={styles.settingText}>
                   <Text style={styles.settingLabel}>Purchase Order (PO) Barang</Text>
-                  <Text style={styles.settingDesc}>Pesan barang dari supplier & tambah stok</Text>
+                  <Text style={styles.settingDesc} numberOfLines={2}>Pesan barang dari supplier & tambah stok</Text>
                 </View>
               </View>
               <Ionicons name="chevron-forward" size={20} color={Colors.textTertiary} />
@@ -317,14 +391,19 @@ export const SettingsScreen: React.FC = () => {
 
             <View style={styles.divider} />
 
-            <TouchableOpacity style={styles.settingItem} onPress={() => navigation.navigate('FleetTracking')}>
+            <TouchableOpacity
+              style={styles.settingItem}
+              onPress={() => navigation.navigate('FleetTracking')}
+              accessibilityRole="button"
+              accessibilityLabel="Tracking Armada"
+            >
               <View style={styles.settingItemLeft}>
                 <View style={[styles.iconBox, { backgroundColor: Colors.success + '18' }]}>
                   <Ionicons name="car-outline" size={20} color={Colors.success} />
                 </View>
-                <View>
+                <View style={styles.settingText}>
                   <Text style={styles.settingLabel}>Tracking Armada</Text>
-                  <Text style={styles.settingDesc}>Pantau lokasi armada & sopir real-time</Text>
+                  <Text style={styles.settingDesc} numberOfLines={2}>Pantau lokasi armada & sopir real-time</Text>
                 </View>
               </View>
               <Ionicons name="chevron-forward" size={20} color={Colors.textTertiary} />
@@ -342,9 +421,9 @@ export const SettingsScreen: React.FC = () => {
                   <View style={[styles.iconBox, { backgroundColor: Colors.info + '18' }]}>
                     <Ionicons name="storefront-outline" size={20} color={Colors.info} />
                   </View>
-                  <View>
+                  <View style={styles.settingText}>
                     <Text style={styles.settingLabel}>Nama Toko</Text>
-                    <Text style={styles.settingDesc}>{storeSettings.name}</Text>
+                    <Text style={styles.settingDesc} numberOfLines={2}>{storeSettings.name}</Text>
                   </View>
                 </View>
               </View>
@@ -357,9 +436,9 @@ export const SettingsScreen: React.FC = () => {
                       <View style={[styles.iconBox, { backgroundColor: Colors.success + '18' }]}>
                         <Ionicons name="call-outline" size={20} color={Colors.success} />
                       </View>
-                      <View>
+                      <View style={styles.settingText}>
                         <Text style={styles.settingLabel}>Telepon</Text>
-                        <Text style={styles.settingDesc}>{storeSettings.phone}</Text>
+                        <Text style={styles.settingDesc} numberOfLines={2}>{storeSettings.phone}</Text>
                       </View>
                     </View>
                   </View>
@@ -374,9 +453,9 @@ export const SettingsScreen: React.FC = () => {
                       <View style={[styles.iconBox, { backgroundColor: Colors.warning + '18' }]}>
                         <Ionicons name="card-outline" size={20} color={Colors.warning} />
                       </View>
-                      <View>
+                      <View style={styles.settingText}>
                         <Text style={styles.settingLabel}>Rekening Bank</Text>
-                        <Text style={styles.settingDesc}>
+                        <Text style={styles.settingDesc} numberOfLines={2}>
                           {storeSettings.bankName} — {storeSettings.bankAccount}
                         </Text>
                       </View>
@@ -395,14 +474,19 @@ export const SettingsScreen: React.FC = () => {
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>Lainnya</Text>
           <GlassCard padding={0}>
-            <TouchableOpacity style={styles.settingItem} onPress={handleSupport}>
+            <TouchableOpacity
+              style={styles.settingItem}
+              onPress={handleSupport}
+              accessibilityRole="button"
+              accessibilityLabel="Bantuan dan Dukungan"
+            >
               <View style={styles.settingItemLeft}>
                 <View style={[styles.iconBox, { backgroundColor: Colors.primary + '18' }]}>
                   <Ionicons name="help-buoy-outline" size={20} color={Colors.primary} />
                 </View>
-                <View>
+                <View style={styles.settingText}>
                   <Text style={styles.settingLabel}>Bantuan & Dukungan</Text>
-                  <Text style={styles.settingDesc}>Hubungi tim teknis kami</Text>
+                  <Text style={styles.settingDesc} numberOfLines={2}>Hubungi tim teknis kami</Text>
                 </View>
               </View>
               <Ionicons name="chevron-forward" size={20} color={Colors.textTertiary} />
@@ -413,14 +497,16 @@ export const SettingsScreen: React.FC = () => {
             <TouchableOpacity
               style={styles.settingItem}
               onPress={() => navigation.navigate('AppUpdate')}
+              accessibilityRole="button"
+              accessibilityLabel="Pembaruan Aplikasi"
             >
               <View style={styles.settingItemLeft}>
                 <View style={[styles.iconBox, { backgroundColor: Colors.success + '18' }]}>
                   <Ionicons name="cloud-download-outline" size={20} color={Colors.success} />
                 </View>
-                <View>
+                <View style={styles.settingText}>
                   <Text style={styles.settingLabel}>Pembaruan Aplikasi</Text>
-                  <Text style={styles.settingDesc}>Cek & download versi terbaru</Text>
+                  <Text style={styles.settingDesc} numberOfLines={2}>Cek & download versi terbaru</Text>
                 </View>
               </View>
               <Ionicons name="chevron-forward" size={20} color={Colors.textTertiary} />
@@ -431,14 +517,16 @@ export const SettingsScreen: React.FC = () => {
             <TouchableOpacity
               style={styles.settingItem}
               onPress={() => navigation.navigate('StorageManager')}
+              accessibilityRole="button"
+              accessibilityLabel="Penyimpanan Cloudflare R2"
             >
               <View style={styles.settingItemLeft}>
                 <View style={[styles.iconBox, { backgroundColor: Colors.primary + '18' }]}>
                   <Ionicons name="cloud-outline" size={20} color={Colors.primary} />
                 </View>
-                <View>
+                <View style={styles.settingText}>
                   <Text style={styles.settingLabel}>Penyimpanan Cloudflare R2</Text>
-                  <Text style={styles.settingDesc}>Pantau kuota 10 GB & bersihkan foto per kategori</Text>
+                  <Text style={styles.settingDesc} numberOfLines={2}>Pantau kuota 10 GB & bersihkan foto per kategori</Text>
                 </View>
               </View>
               <Ionicons name="chevron-forward" size={20} color={Colors.textTertiary} />
@@ -451,9 +539,9 @@ export const SettingsScreen: React.FC = () => {
                 <View style={[styles.iconBox, { backgroundColor: Colors.textTertiary + '18' }]}>
                   <Ionicons name="information-circle-outline" size={20} color={Colors.textSecondary} />
                 </View>
-                <View>
+                <View style={styles.settingText}>
                   <Text style={styles.settingLabel}>Versi Aplikasi</Text>
-                  <Text style={styles.settingDesc}>v{CURRENT_VERSION} (Build {CURRENT_VERSION_CODE})</Text>
+                  <Text style={styles.settingDesc} numberOfLines={2}>v{CURRENT_VERSION} (Build {CURRENT_VERSION_CODE})</Text>
                 </View>
               </View>
             </View>
@@ -610,6 +698,41 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: Spacing.md,
     flex: 1,
+  },
+  // UI-122 (kat. B): wadah teks baris harus flex: 1 — sebelumnya teks
+  // panjang mendesak sakelar/chevron keluar layar di HP sempit.
+  settingText: {
+    flex: 1,
+  },
+  // UI-121 (kat. D): banner error info toko.
+  loadErrorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: Colors.error + '12',
+    borderWidth: 1,
+    borderColor: Colors.error + '30',
+    borderRadius: BorderRadius.md,
+    paddingHorizontal: Spacing.md,
+    paddingVertical: 10,
+    marginBottom: Spacing.lg,
+  },
+  loadErrorText: {
+    flex: 1,
+    fontSize: FontSize.xs,
+    color: Colors.error,
+    fontWeight: FontWeight.medium,
+  },
+  loadErrorRetryBtn: {
+    backgroundColor: Colors.error,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: BorderRadius.sm,
+  },
+  loadErrorRetryBtnText: {
+    color: '#fff',
+    fontSize: 11,
+    fontWeight: 'bold',
   },
   iconBox: {
     width: 40,

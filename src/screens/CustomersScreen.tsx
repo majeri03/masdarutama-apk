@@ -13,7 +13,7 @@
  * transaksi di modal sama seperti sebelumnya.
  */
 import React, { useState, useCallback, useMemo } from 'react';
-import { View, Text, StyleSheet, FlatList, TouchableOpacity, TextInput, ActivityIndicator, RefreshControl, Modal, ScrollView, Alert } from 'react-native';
+import { View, Text, StyleSheet, FlatList, TouchableOpacity, TextInput, ActivityIndicator, RefreshControl, Modal, ScrollView, Alert, KeyboardAvoidingView, Platform } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
@@ -51,18 +51,25 @@ export const CustomersScreen: React.FC = () => {
   const [showForm, setShowForm] = useState(false);
   const [formData, setFormData] = useState<Partial<Customer>>({ type: 'UMUM' });
   const [saving, setSaving] = useState(false);
+  // UI-007 (kat. D): gagal muat jangan tampil daftar kosong palsu —
+  // tampilkan pesan gagal + tombol "Coba Lagi".
+  const [loadError, setLoadError] = useState(false);
 
   const loadData = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
     else setLoading(true);
+    setLoadError(false);
 
     try {
       const res = await masterService.getCustomers(debouncedSearch || undefined);
       if (res.success && res.data?.customers) {
         setCustomers(res.data.customers);
+      } else {
+        setLoadError(true);
       }
     } catch (e) {
       console.warn('[CUSTOMERS] Error loading customers:', e);
+      setLoadError(true);
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -192,7 +199,13 @@ export const CustomersScreen: React.FC = () => {
   return (
     <SafeAreaView style={styles.container}>
       <View style={styles.header}>
-        <TouchableOpacity style={styles.backButton} onPress={() => navigation.goBack()}>
+        <TouchableOpacity
+          style={styles.backButton}
+          onPress={() => navigation.goBack()}
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          accessibilityRole="button"
+          accessibilityLabel="Kembali"
+        >
           <Ionicons name="arrow-back" size={24} color={Colors.textPrimary} />
         </TouchableOpacity>
         <Text style={styles.headerTitleText}>Daftar Pelanggan</Text>
@@ -209,26 +222,42 @@ export const CustomersScreen: React.FC = () => {
             value={search}
             onChangeText={setSearch}
             onSubmitEditing={() => loadData()}
+            returnKeyType="search"
           />
           {search ? (
-            <TouchableOpacity onPress={() => { setSearch(''); loadData(); }}>
+            <TouchableOpacity
+              onPress={() => { setSearch(''); loadData(); }}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessibilityRole="button"
+              accessibilityLabel="Hapus pencarian"
+            >
               <Ionicons name="close-circle" size={18} color={Colors.textTertiary} />
             </TouchableOpacity>
           ) : null}
         </View>
       </View>
-      <ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator={false} style={styles.chipStrip}>
-        <View style={styles.chipRow}>
-          {typeChips.map((chip) => (
-            <TouchableOpacity
-              key={chip.key}
-              onPress={() => setTypeFilter(chip.key)}
-              style={[styles.chip, typeFilter === chip.key && styles.chipActive]}
-            >
-              <Text style={[styles.chipText, typeFilter === chip.key && styles.chipTextActive]}>{chip.label}</Text>
-            </TouchableOpacity>
-          ))}
-        </View>
+      {/* UI-120 (laporan Jery 9 Des 2026): strip filter dulu membentang
+          selebar layar dengan ruang kosong besar di tengah — chip dibungkus
+          View di dalam ScrollView horizontal + bar latar penuh. Kini chip
+          jadi anak langsung ScrollView (pola POS/Debt/Delivery) dengan
+          layout di contentContainerStyle + flexGrow: 0, jadi lebarnya
+          mengikuti isi. Logika filter tidak berubah. */}
+      <ScrollView
+        horizontal
+        nestedScrollEnabled
+        showsHorizontalScrollIndicator={false}
+        style={styles.chipStrip}
+        contentContainerStyle={styles.chipRow}
+      >
+        {typeChips.map((chip) => (
+          <TouchableOpacity
+            key={chip.key}
+            onPress={() => setTypeFilter(chip.key)}
+            style={[styles.chip, typeFilter === chip.key && styles.chipActive]}
+          >
+            <Text style={[styles.chipText, typeFilter === chip.key && styles.chipTextActive]}>{chip.label}</Text>
+          </TouchableOpacity>
+        ))}
       </ScrollView>
       <Text style={styles.resultCount}>
         Menampilkan {filteredCustomers.length} dari {customers.length} pelanggan
@@ -237,6 +266,18 @@ export const CustomersScreen: React.FC = () => {
       {loading ? (
         <View style={styles.centerBox}>
           <ActivityIndicator size="large" color={ACCENT} />
+        </View>
+      ) : loadError && customers.length === 0 ? (
+        <View style={styles.emptyBox}>
+          <Ionicons name="cloud-offline-outline" size={48} color={Colors.textTertiary} />
+          <Text style={styles.emptyTitle}>Gagal memuat pelanggan</Text>
+          <Text style={styles.emptyDesc}>Periksa koneksi internet, lalu coba lagi.</Text>
+          <GradientButton
+            title="Coba Lagi"
+            onPress={() => loadData()}
+            size="sm"
+            style={{ marginTop: Spacing.sm }}
+          />
         </View>
       ) : (
         <View style={styles.tableContainer}>
@@ -258,9 +299,16 @@ export const CustomersScreen: React.FC = () => {
             maxToRenderPerBatch={10}
             windowSize={5}
             ListEmptyComponent={
-              <View style={styles.centerBox}>
+              <View style={styles.emptyBox}>
                 <Ionicons name="people-outline" size={48} color={Colors.textTertiary} style={{ marginBottom: 8 }} />
-                <Text style={styles.emptyText}>Pelanggan tidak ditemukan</Text>
+                <Text style={styles.emptyTitle}>
+                  {customers.length === 0 ? 'Belum ada pelanggan' : 'Pelanggan tidak ditemukan'}
+                </Text>
+                <Text style={styles.emptyDesc}>
+                  {customers.length === 0
+                    ? 'Pelanggan yang ditambahkan akan tampil di sini.'
+                    : 'Coba kata kunci atau filter tipe yang lain.'}
+                </Text>
               </View>
             }
           />
@@ -268,21 +316,37 @@ export const CustomersScreen: React.FC = () => {
       )}
 
       {/* FAB Add */}
-      <TouchableOpacity style={styles.fab} onPress={openAddForm}>
+      <TouchableOpacity
+        style={styles.fab}
+        onPress={openAddForm}
+        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+        accessibilityRole="button"
+        accessibilityLabel="Tambah pelanggan baru"
+      >
         <Ionicons name="add" size={30} color="#FFF" />
       </TouchableOpacity>
 
       {/* ── MODAL DETAIL (WS-3): layar penuh ala detail History.
           Isi sama seperti sebelumnya (data, poin, 5 transaksi
           terakhir, Edit, Lihat Riwayat Lengkap). ── */}
-      <Modal visible={showDetail} animationType="slide">
+      <Modal visible={showDetail} animationType="slide" onRequestClose={() => setShowDetail(false)}>
         <SafeAreaView style={styles.detailContainer}>
           <View style={styles.detailHeader}>
-            <TouchableOpacity onPress={() => setShowDetail(false)}>
+            <TouchableOpacity
+              onPress={() => setShowDetail(false)}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessibilityRole="button"
+              accessibilityLabel="Kembali"
+            >
               <Ionicons name="arrow-back" size={24} color={Colors.textPrimary} />
             </TouchableOpacity>
-            <Text style={styles.detailHeaderTitle}>Detail Pelanggan</Text>
-            <TouchableOpacity onPress={() => setShowDetail(false)}>
+            <Text style={styles.detailHeaderTitle} numberOfLines={1}>Detail Pelanggan</Text>
+            <TouchableOpacity
+              onPress={() => setShowDetail(false)}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessibilityRole="button"
+              accessibilityLabel="Tutup detail pelanggan"
+            >
               <Ionicons name="close" size={24} color={Colors.textPrimary} />
             </TouchableOpacity>
           </View>
@@ -290,14 +354,14 @@ export const CustomersScreen: React.FC = () => {
           {selectedCustomer && (
             <ScrollView style={{ flex: 1 }} contentContainerStyle={[styles.detailContent, { flexGrow: 1 }]}>
               <GlassCard padding={16} style={styles.detailSection}>
-                <Text style={styles.detailName}>{selectedCustomer.name}</Text>
+                <Text style={styles.detailName} numberOfLines={2}>{selectedCustomer.name}</Text>
                 <View style={styles.detailRow}>
                   <Text style={styles.detailLabel}>Kode</Text>
-                  <Text style={styles.detailValue}>{selectedCustomer.code}</Text>
+                  <Text style={styles.detailValue} numberOfLines={1}>{selectedCustomer.code}</Text>
                 </View>
                 <View style={styles.detailRow}>
                   <Text style={styles.detailLabel}>No HP</Text>
-                  <Text style={styles.detailValue}>{selectedCustomer.phone || '-'}</Text>
+                  <Text style={styles.detailValue} numberOfLines={1}>{selectedCustomer.phone || '-'}</Text>
                 </View>
                 <View style={styles.detailRow}>
                   <Text style={styles.detailLabel}>Tipe</Text>
@@ -307,7 +371,7 @@ export const CustomersScreen: React.FC = () => {
                 </View>
                 <View style={styles.detailRow}>
                   <Text style={styles.detailLabel}>Alamat</Text>
-                  <Text style={styles.detailValue}>{selectedCustomer.address || '-'}</Text>
+                  <Text style={styles.detailValue} numberOfLines={3}>{selectedCustomer.address || '-'}</Text>
                 </View>
                 {/* Poin loyalitas (PKG-D, perbaikan 7 item #6) — dari
                     backend setelah PKG-A di-deploy; customer UMUM tidak
@@ -332,11 +396,11 @@ export const CustomersScreen: React.FC = () => {
               ) : recentSales.length > 0 ? (
                 recentSales.map(sale => (
                   <View key={sale.id} style={styles.recentSaleItem}>
-                    <View>
-                      <Text style={styles.saleInvoice}>{sale.invoiceNumber}</Text>
-                      <Text style={styles.saleDate}>{new Date(sale.createdAt || sale.saleDate).toLocaleDateString('id-ID')}</Text>
+                    <View style={styles.recentSaleLeft}>
+                      <Text style={styles.saleInvoice} numberOfLines={1}>{sale.invoiceNumber}</Text>
+                      <Text style={styles.saleDate} numberOfLines={1}>{new Date(sale.createdAt || sale.saleDate).toLocaleDateString('id-ID')}</Text>
                     </View>
-                    <Text style={styles.saleTotal}>Rp {sale.grandTotal.toLocaleString('id-ID')}</Text>
+                    <Text style={styles.saleTotal} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>Rp {sale.grandTotal.toLocaleString('id-ID')}</Text>
                   </View>
                 ))
               ) : (
@@ -357,17 +421,28 @@ export const CustomersScreen: React.FC = () => {
       </Modal>
 
       {/* Form Modal */}
-      <Modal visible={showForm} transparent animationType="fade">
+      <Modal visible={showForm} transparent animationType="fade" onRequestClose={() => setShowForm(false)}>
         <View style={styles.modalOverlay}>
+          {/* UI-007 (kat. B): KeyboardAvoidingView — keyboard tidak lagi
+              menutupi input bawah & tombol Simpan. */}
+          <KeyboardAvoidingView
+            style={styles.modalKav}
+            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          >
           <View style={[styles.modalContent, { maxHeight: '80%' }]}>
             <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>{formData.id ? 'Edit Pelanggan' : 'Tambah Pelanggan Baru'}</Text>
-              <TouchableOpacity onPress={() => setShowForm(false)}>
+              <Text style={styles.modalTitle} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85}>{formData.id ? 'Edit Pelanggan' : 'Tambah Pelanggan Baru'}</Text>
+              <TouchableOpacity
+                onPress={() => setShowForm(false)}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                accessibilityRole="button"
+                accessibilityLabel="Tutup formulir pelanggan"
+              >
                 <Ionicons name="close" size={24} color={Colors.textPrimary} />
               </TouchableOpacity>
             </View>
 
-            <ScrollView style={{ flex: 1, padding: 16 }} contentContainerStyle={{ flexGrow: 1, paddingBottom: 24 }}>
+            <ScrollView style={{ flex: 1, padding: 16 }} contentContainerStyle={{ flexGrow: 1, paddingBottom: 24 }} keyboardShouldPersistTaps="handled">
               <Text style={styles.inputLabel}>Nama Pelanggan <Text style={{color: Colors.error}}>*</Text></Text>
               <TextInput
                 style={styles.input}
@@ -375,6 +450,7 @@ export const CustomersScreen: React.FC = () => {
                 onChangeText={(t) => setFormData(p => ({ ...p, name: t }))}
                 placeholder="Masukkan nama"
                 placeholderTextColor={Colors.textTertiary}
+                returnKeyType="next"
               />
 
               <Text style={styles.inputLabel}>Tipe Pelanggan</Text>
@@ -386,6 +462,10 @@ export const CustomersScreen: React.FC = () => {
                     key={t}
                     style={[styles.typeBtn, formData.type === t && styles.typeBtnActive]}
                     onPress={() => setFormData(p => ({ ...p, type: t as any }))}
+                    hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Tipe pelanggan ${t}`}
+                    accessibilityState={{ selected: formData.type === t }}
                   >
                     <Text style={[styles.typeBtnText, formData.type === t && styles.typeBtnTextActive]}>{t}</Text>
                   </TouchableOpacity>
@@ -400,6 +480,7 @@ export const CustomersScreen: React.FC = () => {
                 placeholder="Contoh: 0812345678"
                 placeholderTextColor={Colors.textTertiary}
                 keyboardType="phone-pad"
+                returnKeyType="next"
               />
 
               <Text style={styles.inputLabel}>Alamat</Text>
@@ -410,6 +491,7 @@ export const CustomersScreen: React.FC = () => {
                 placeholder="Alamat lengkap"
                 placeholderTextColor={Colors.textTertiary}
                 multiline
+                returnKeyType="done"
               />
 
               <GradientButton
@@ -420,6 +502,7 @@ export const CustomersScreen: React.FC = () => {
               />
             </ScrollView>
           </View>
+          </KeyboardAvoidingView>
         </View>
       </Modal>
 
@@ -441,7 +524,10 @@ const styles = StyleSheet.create({
   backButton: { marginRight: 16 },
   headerTitleText: { fontSize: FontSize.lg, fontWeight: FontWeight.bold, color: Colors.textPrimary },
   centerBox: { flex: 1, alignItems: 'center', justifyContent: 'center', marginTop: 48 },
-  emptyText: { color: Colors.textSecondary, fontSize: FontSize.sm },
+  // Kotak kosong/gagal — pola TransactionHistoryScreen.
+  emptyBox: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 48, gap: 12 },
+  emptyTitle: { fontSize: FontSize.lg, fontWeight: FontWeight.bold, color: Colors.textPrimary, textAlign: 'center' },
+  emptyDesc: { fontSize: FontSize.sm, color: Colors.textSecondary, textAlign: 'center' },
   emptyTextCenter: { color: Colors.textTertiary, fontSize: FontSize.sm, textAlign: 'center', marginVertical: 16 },
   // Pencarian + chip filter — pola History.
   searchBar: {
@@ -465,13 +551,16 @@ const styles = StyleSheet.create({
     gap: Spacing.sm,
   },
   searchInput: { flex: 1, color: Colors.textPrimary, fontSize: FontSize.sm },
+  // UI-120: strip filter ringkas — tanpa bar latar selebar layar
+  // (background + border bawah dihapus); flexGrow: 0 supaya ScrollView
+  // horizontal tidak ikut membesar (baseHorizontal RN memberi flexGrow: 1).
   chipStrip: {
-    backgroundColor: Colors.surfaceLight,
-    borderBottomWidth: 1,
-    borderColor: Colors.border,
+    flexGrow: 0,
     paddingVertical: 8,
   },
-  chipRow: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 12 },
+  // UI-120: dipakai sebagai contentContainerStyle ScrollView (bukan View
+  // pembungkus) + flexGrow: 0, supaya lebar baris chip mengikuti isi.
+  chipRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.sm, paddingHorizontal: 12, flexGrow: 0 },
   chip: {
     paddingHorizontal: 10, paddingVertical: 6, borderRadius: BorderRadius.full,
     borderWidth: 1, borderColor: 'rgba(0,0,0,0.12)', backgroundColor: Colors.surface,
@@ -511,9 +600,9 @@ const styles = StyleSheet.create({
   },
   tableRowEven: { backgroundColor: Colors.surface },
   tableCell: { fontSize: 12, color: Colors.textPrimary },
-  colName: { flex: 2.2 },
+  colName: { flex: 2.2, minWidth: 0, flexShrink: 1 },
   colType: { flex: 1.0 },
-  colPhone: { flex: 1.8 },
+  colPhone: { flex: 1.8, minWidth: 0, flexShrink: 1 },
   nameText: { fontWeight: FontWeight.bold },
   typeCellWrap: { alignItems: 'center', justifyContent: 'center' },
   typeBadgeSm: {
@@ -554,7 +643,7 @@ const styles = StyleSheet.create({
     borderColor: Colors.border,
     paddingHorizontal: Spacing.lg,
   },
-  detailHeaderTitle: { fontSize: FontSize.lg, fontWeight: FontWeight.bold, color: Colors.textPrimary },
+  detailHeaderTitle: { fontSize: FontSize.lg, fontWeight: FontWeight.bold, color: Colors.textPrimary, flexShrink: 1, minWidth: 0 },
   detailContent: { padding: Spacing.lg, gap: Spacing.md },
   detailSection: { gap: 8 },
   detailName: { fontSize: FontSize.xl, fontWeight: FontWeight.extrabold, color: Colors.textPrimary },
@@ -564,8 +653,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingVertical: 4,
   },
-  detailLabel: { fontSize: FontSize.sm, color: Colors.textTertiary },
-  detailValue: { fontSize: FontSize.sm, color: Colors.textPrimary, fontWeight: '500' },
+  detailLabel: { fontSize: FontSize.sm, color: Colors.textTertiary, flexShrink: 0, marginRight: 12 },
+  detailValue: { flex: 1, flexShrink: 1, minWidth: 0, fontSize: FontSize.sm, color: Colors.textPrimary, fontWeight: '500', textAlign: 'right' },
   editBtn: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -586,10 +675,13 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     borderBottomWidth: 1,
     borderColor: Colors.border,
+    gap: 8,
   },
+  recentSaleLeft: { flex: 1, flexShrink: 1, minWidth: 0 },
   saleInvoice: { fontSize: FontSize.sm, fontWeight: 'bold', color: Colors.textPrimary },
   saleDate: { fontSize: FontSize.xs, color: Colors.textTertiary, marginTop: 2 },
-  saleTotal: { fontSize: FontSize.sm, fontWeight: 'bold', color: ACCENT },
+  saleTotal: { fontSize: FontSize.sm, fontWeight: 'bold', color: ACCENT, flexShrink: 0 },
+  modalKav: { flex: 1, justifyContent: 'flex-end' },
   modalOverlay: {
     flex: 1,
     backgroundColor: Colors.overlay,
@@ -610,7 +702,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderColor: Colors.border,
   },
-  modalTitle: { fontSize: FontSize.lg, fontWeight: 'bold', color: Colors.textPrimary },
+  modalTitle: { flex: 1, flexShrink: 1, minWidth: 0, fontSize: FontSize.lg, fontWeight: 'bold', color: Colors.textPrimary },
   inputLabel: { fontSize: FontSize.sm, color: Colors.textSecondary, marginBottom: 6, marginTop: 12, fontWeight: '500' },
   input: {
     backgroundColor: Colors.surface,

@@ -11,6 +11,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
+import { useNavigation } from '@react-navigation/native';
 import { reportService } from '../services/report.service';
 import { salesService } from '../services/sales.service';
 import { Colors, BorderRadius, Spacing, FontSize, FontWeight } from '../constants/theme';
@@ -18,8 +19,10 @@ import { GlassCard, StatusBadge, StatCard } from '../components/ui';
 import type { Sale, FinancialReport } from '../types';
 import { acquirePrintLock, releasePrintLock } from '../utils/printLock';
 import { toLocalDateString } from '../utils/dates';
+import { formatDate, formatDateTime, getPaymentMethodLabel } from '../utils/formatters';
 
 export const ReportsScreen: React.FC = () => {
+  const navigation = useNavigation<any>();
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [period, setPeriod] = useState<'daily' | 'weekly' | 'monthly' | 'yearly'>('daily');
@@ -27,6 +30,12 @@ export const ReportsScreen: React.FC = () => {
   const [recentSales, setRecentSales] = useState<Sale[]>([]);
   const [isPrinting, setIsPrinting] = useState(false);
   const [isSharing, setIsSharing] = useState(false);
+  // UI fix 9 Des 2026 (kat. D, pola Riwayat): gagal muat jangan tampil
+  // angka Rp 0 / daftar kosong palsu — tampilkan pesan gagal + "Coba Lagi".
+  const [loadError, setLoadError] = useState(false);
+  // UI fix 9 Des 2026: ganti periode tidak lagi menampilkan spinner
+  // fullscreen (daftar lama dipertahankan + indikator kecil di judul daftar).
+  const [periodLoading, setPeriodLoading] = useState(false);
 
   // WS-3 (paket ke-5): daftar transaksi HARUS mengikuti periode yang dipilih.
   // Dulu getSales dipanggil TANPA dateFrom/dateTo untuk Harian/Mingguan/
@@ -58,6 +67,7 @@ export const ReportsScreen: React.FC = () => {
   };
 
   const fetchData = async (activePeriod = period) => {
+    setLoadError(false);
     try {
       let params: any = { period: activePeriod };
 
@@ -88,11 +98,17 @@ export const ReportsScreen: React.FC = () => {
       if (salesRes.success && salesRes.data?.sales) {
         setRecentSales(salesRes.data.sales);
       }
+      // Salah satu sumber gagal = data di layar tidak bisa dipercaya penuh.
+      if (!finRes.success || !salesRes.success) {
+        setLoadError(true);
+      }
     } catch (e) {
       console.warn('[REPORTS] Error loading reports:', e);
+      setLoadError(true);
     } finally {
       setLoading(false);
       setRefreshing(false);
+      setPeriodLoading(false);
     }
   };
 
@@ -102,8 +118,12 @@ export const ReportsScreen: React.FC = () => {
   }, []);
 
   const handlePeriodChange = (newPeriod: 'daily' | 'weekly' | 'monthly' | 'yearly') => {
+    if (newPeriod === period || periodLoading) return;
     setPeriod(newPeriod);
-    setLoading(true);
+    // UI fix 9 Des 2026: JANGAN setLoading(true) — dulu ganti periode
+    // menampilkan spinner fullscreen dan daftar lama hilang. Sekarang daftar
+    // lama dipertahankan + indikator kecil sampai data baru datang.
+    setPeriodLoading(true);
     fetchData(newPeriod);
   };
 
@@ -129,20 +149,15 @@ export const ReportsScreen: React.FC = () => {
 
     let rowsHtml = '';
     recentSales.forEach((sale) => {
-      const dateStr = new Date(sale.createdAt).toLocaleDateString('id-ID', {
-        timeZone: 'Asia/Makassar',
-        day: '2-digit',
-        month: 'short',
-        year: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit'
-      });
+      // UI fix 9 Des 2026: tanggal PDF pakai helper (zona WITA + guard
+      // tanggal invalid -> '-'), metode bayar pakai label Indonesia.
+      const dateStr = formatDateTime(sale.createdAt);
       rowsHtml += `
         <tr>
           <td>${sale.invoiceNumber}</td>
           <td>${dateStr}</td>
           <td>${sale.customer?.name || 'Customer Umum'}</td>
-          <td>${sale.paymentMethod}</td>
+          <td>${getPaymentMethodLabel(sale.paymentMethod)}</td>
           <td class="text-right">Rp ${sale.grandTotal.toLocaleString('id-ID')}</td>
         </tr>
       `;
@@ -285,8 +300,12 @@ export const ReportsScreen: React.FC = () => {
             key={p}
             style={[styles.tab, period === p && styles.tabActive]}
             onPress={() => handlePeriodChange(p)}
+            disabled={periodLoading}
+            accessibilityRole="button"
+            accessibilityLabel={`Periode ${p === 'daily' ? 'Harian' : p === 'weekly' ? 'Mingguan' : p === 'monthly' ? 'Bulanan' : 'Tahunan'}`}
+            accessibilityState={{ selected: period === p, disabled: periodLoading }}
           >
-            <Text style={[styles.tabText, period === p && styles.tabTextActive]}>
+            <Text style={[styles.tabText, period === p && styles.tabTextActive]} numberOfLines={1}>
               {p === 'daily' ? 'Harian' : p === 'weekly' ? 'Mingguan' : p === 'monthly' ? 'Bulanan' : 'Tahunan'}
             </Text>
           </TouchableOpacity>
@@ -300,6 +319,9 @@ export const ReportsScreen: React.FC = () => {
           onPress={handlePrintReport}
           disabled={isPrinting}
           activeOpacity={0.7}
+          hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+          accessibilityRole="button"
+          accessibilityLabel="Cetak laporan"
         >
           {isPrinting ? (
             <ActivityIndicator size="small" color="#333333" />
@@ -316,6 +338,9 @@ export const ReportsScreen: React.FC = () => {
           onPress={handleShareReport}
           disabled={isSharing}
           activeOpacity={0.7}
+          hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+          accessibilityRole="button"
+          accessibilityLabel="Bagikan laporan sebagai PDF"
         >
           {isSharing ? (
             <ActivityIndicator size="small" color="#333333" />
@@ -328,87 +353,138 @@ export const ReportsScreen: React.FC = () => {
         </TouchableOpacity>
       </View>
 
-      {/* Financials overview cards */}
-      <Text style={styles.sectionTitle}>Ringkasan Performa ({getPeriodLabel()})</Text>
-      <View style={styles.metricsContainer}>
-        <View style={styles.row}>
-          <StatCard
-            title="Omzet Penjualan"
-            value={`Rp ${(financials?.totalRevenue || 0).toLocaleString('id-ID')}`}
-            icon="trending-up-outline"
-            iconColor={Colors.success}
-          />
-          <StatCard
-            title="Laba Bersih"
-            value={`Rp ${(financials?.totalProfit || 0).toLocaleString('id-ID')}`}
-            icon="cash-outline"
-            iconColor={Colors.primaryStart}
-          />
+      {/* UI fix 9 Des 2026: kalau laporan gagal dimuat dan belum ada data
+          sama sekali, tampilkan pesan gagal + "Coba Lagi" — bukan angka
+          Rp 0 palsu. Kalau data lama masih ada, daftar lama tetap tampil. */}
+      {loadError && !financials && recentSales.length === 0 ? (
+        <View style={styles.errorBox}>
+          <Ionicons name="cloud-offline-outline" size={48} color={Colors.textTertiary} />
+          <Text style={styles.errorTitle}>Gagal memuat laporan</Text>
+          <Text style={styles.errorDesc}>Periksa koneksi internet, lalu coba lagi.</Text>
+          <TouchableOpacity
+            style={styles.retryBtn}
+            onPress={() => fetchData()}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            accessibilityRole="button"
+            accessibilityLabel="Coba lagi memuat laporan"
+          >
+            <Text style={styles.retryBtnText}>Coba Lagi</Text>
+          </TouchableOpacity>
         </View>
-        <View style={[styles.row, { marginTop: Spacing.md }]}>
-          <StatCard
-            title="Jumlah Transaksi"
-            value={financials?.totalTransactions || 0}
-            icon="cart-outline"
-            iconColor={Colors.info}
-          />
-          <StatCard
-            title="Utang Pelanggan"
-            value={`Rp ${(financials?.totalCustomerDebt || 0).toLocaleString('id-ID')}`}
-            icon="calendar-outline"
-            iconColor={Colors.warning}
-          />
-        </View>
-      </View>
+      ) : (
+        <>
+          {/* Financials overview cards */}
+          <Text style={styles.sectionTitle}>Ringkasan Performa ({getPeriodLabel()})</Text>
+          <View style={styles.metricsContainer}>
+            <View style={styles.row}>
+              <StatCard
+                title="Omzet Penjualan"
+                value={financials ? `Rp ${(financials.totalRevenue || 0).toLocaleString('id-ID')}` : '—'}
+                icon="trending-up-outline"
+                iconColor={Colors.success}
+              />
+              <StatCard
+                title="Laba Bersih"
+                value={financials ? `Rp ${(financials.totalProfit || 0).toLocaleString('id-ID')}` : '—'}
+                icon="cash-outline"
+                iconColor={Colors.primaryStart}
+              />
+            </View>
+            <View style={[styles.row, { marginTop: Spacing.md }]}>
+              <StatCard
+                title="Jumlah Transaksi"
+                value={financials ? financials.totalTransactions || 0 : '—'}
+                icon="cart-outline"
+                iconColor={Colors.info}
+              />
+              <StatCard
+                title="Utang Pelanggan"
+                value={financials ? `Rp ${(financials.totalCustomerDebt || 0).toLocaleString('id-ID')}` : '—'}
+                icon="calendar-outline"
+                iconColor={Colors.warning}
+              />
+            </View>
+          </View>
+        </>
+      )}
 
       {/* Recent sales history list */}
-      <Text style={styles.sectionTitle}>Riwayat Transaksi Terbaru</Text>
+      <View style={styles.listHeaderRow}>
+        <Text style={[styles.sectionTitle, { marginTop: 0, marginBottom: 0, flexShrink: 1 }]} numberOfLines={1}>
+          Riwayat Transaksi Terbaru
+        </Text>
+        {periodLoading && <ActivityIndicator size="small" color={Colors.primary} />}
+      </View>
 
-      {recentSales.length === 0 ? (
-        <GlassCard padding={24} style={styles.emptyCard}>
+      {loadError && recentSales.length === 0 ? (
+        <GlassCard blur={false} padding={24} style={styles.emptyCard}>
+          <Ionicons name="cloud-offline-outline" size={48} color={Colors.textTertiary} />
+          <Text style={styles.emptyText}>Gagal memuat riwayat transaksi.</Text>
+          <Text style={styles.emptyDesc}>Periksa koneksi internet, lalu coba lagi.</Text>
+          <TouchableOpacity
+            style={styles.retryBtn}
+            onPress={() => fetchData()}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            accessibilityRole="button"
+            accessibilityLabel="Coba lagi memuat riwayat transaksi"
+          >
+            <Text style={styles.retryBtnText}>Coba Lagi</Text>
+          </TouchableOpacity>
+        </GlassCard>
+      ) : recentSales.length === 0 ? (
+        <GlassCard blur={false} padding={24} style={styles.emptyCard}>
           <Ionicons name="receipt-outline" size={48} color={Colors.textTertiary} />
           <Text style={styles.emptyText}>Belum ada riwayat transaksi penjualan.</Text>
+          <Text style={styles.emptyDesc}>Coba ganti periode atau periksa lagi nanti.</Text>
         </GlassCard>
       ) : (
         <View style={styles.salesList}>
           {recentSales.map((sale) => (
-            <GlassCard key={sale.id} padding={16} style={styles.saleCard}>
-              <View style={styles.saleHeader}>
-                <View>
-                  <Text style={styles.saleInvoice}>{sale.invoiceNumber}</Text>
-                  <Text style={styles.saleCustomer}>{sale.customer?.name || 'Customer Umum'}</Text>
-                </View>
-                <StatusBadge status={sale.status} />
-              </View>
-
-              <View style={styles.saleBody}>
-                <View style={styles.saleInfoGroup}>
-                  <Text style={styles.infoLabel}>Tanggal</Text>
-                  <Text style={styles.infoText}>
-                    {new Date(sale.createdAt).toLocaleDateString('id-ID', {
-                      timeZone: 'Asia/Makassar',
-                      day: 'numeric',
-                      month: 'short',
-                      year: '2-digit',
-                    })}
-                  </Text>
-                </View>
-
-                <View style={styles.saleInfoGroup}>
-                  <Text style={styles.infoLabel}>Metode Bayar</Text>
-                  <View style={styles.paymentBadge}>
-                    <Text style={styles.paymentBadgeText}>{sale.paymentMethod}</Text>
+            <TouchableOpacity
+              key={sale.id}
+              activeOpacity={0.85}
+              onPress={() => navigation.navigate('History', { saleId: sale.id })}
+              accessibilityRole="button"
+              accessibilityLabel={`Lihat detail transaksi ${sale.invoiceNumber}`}
+            >
+              {/* UI fix 9 Des 2026: blur={false} — blur dihitung ulang tiap
+                  frame saat scroll dan bikin jank di daftar ini. */}
+              <GlassCard blur={false} padding={16} style={styles.saleCard}>
+                <View style={styles.saleHeader}>
+                  <View style={{ flex: 1, flexShrink: 1 }}>
+                    <Text style={styles.saleInvoice} numberOfLines={1}>{sale.invoiceNumber}</Text>
+                    <Text style={styles.saleCustomer} numberOfLines={1}>{sale.customer?.name || 'Customer Umum'}</Text>
+                  </View>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
+                    <StatusBadge status={sale.status} />
+                    <Ionicons name="chevron-forward" size={18} color={Colors.textTertiary} />
                   </View>
                 </View>
 
-                <View style={[styles.saleInfoGroup, { alignItems: 'flex-end' }]}>
-                  <Text style={styles.infoLabel}>Total Belanja</Text>
-                  <Text style={styles.saleTotal}>
-                    Rp {sale.grandTotal.toLocaleString('id-ID')}
-                  </Text>
+                <View style={styles.saleBody}>
+                  <View style={styles.saleInfoGroup}>
+                    <Text style={styles.infoLabel}>Tanggal</Text>
+                    <Text style={styles.infoText} numberOfLines={1}>
+                      {formatDate(sale.createdAt)}
+                    </Text>
+                  </View>
+
+                  <View style={styles.saleInfoGroup}>
+                    <Text style={styles.infoLabel}>Metode Bayar</Text>
+                    <View style={styles.paymentBadge}>
+                      <Text style={styles.paymentBadgeText} numberOfLines={1}>{getPaymentMethodLabel(sale.paymentMethod)}</Text>
+                    </View>
+                  </View>
+
+                  <View style={[styles.saleInfoGroup, { alignItems: 'flex-end' }]}>
+                    <Text style={styles.infoLabel}>Total Belanja</Text>
+                    <Text style={styles.saleTotal} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
+                      Rp {sale.grandTotal.toLocaleString('id-ID')}
+                    </Text>
+                  </View>
                 </View>
-              </View>
-            </GlassCard>
+              </GlassCard>
+            </TouchableOpacity>
           ))}
         </View>
       )}
@@ -483,6 +559,48 @@ const styles = StyleSheet.create({
     fontSize: FontSize.sm,
     color: Colors.textSecondary,
     fontWeight: FontWeight.medium,
+    textAlign: 'center',
+  },
+  emptyDesc: {
+    fontSize: FontSize.sm,
+    color: Colors.textTertiary,
+    textAlign: 'center',
+  },
+  listHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.sm,
+    marginTop: Spacing.md,
+    marginBottom: Spacing.md,
+  },
+  errorBox: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: Spacing.sm,
+    paddingVertical: Spacing['2xl'],
+  },
+  errorTitle: {
+    fontSize: FontSize.md,
+    fontWeight: FontWeight.bold,
+    color: Colors.textPrimary,
+    textAlign: 'center',
+  },
+  errorDesc: {
+    fontSize: FontSize.sm,
+    color: Colors.textSecondary,
+    textAlign: 'center',
+  },
+  retryBtn: {
+    backgroundColor: Colors.primary,
+    paddingHorizontal: Spacing.lg,
+    paddingVertical: Spacing.sm,
+    borderRadius: BorderRadius.md,
+    marginTop: Spacing.sm,
+  },
+  retryBtnText: {
+    fontSize: FontSize.sm,
+    fontWeight: FontWeight.bold,
+    color: '#FFFFFF',
   },
   salesList: {
     gap: Spacing.md,

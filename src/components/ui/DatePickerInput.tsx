@@ -51,6 +51,9 @@ export const DatePickerInput: React.FC<DatePickerInputProps> = ({
         style={styles.touchable} 
         onPress={() => setShow(true)}
         activeOpacity={0.7}
+        accessible
+        accessibilityRole="button"
+        accessibilityLabel={value ? `Tanggal dipilih: ${formattedDate}` : placeholder}
       >
         <Ionicons name="calendar-outline" size={iconSize} color={Colors.textTertiary} />
         <Text style={[styles.text, !value && styles.placeholderText, compact && styles.compactText]}>
@@ -59,7 +62,16 @@ export const DatePickerInput: React.FC<DatePickerInputProps> = ({
       </TouchableOpacity>
       
       {value ? (
-        <TouchableOpacity style={styles.clearBtn} onPress={clearDate}>
+        <TouchableOpacity
+          style={styles.clearBtn}
+          onPress={clearDate}
+          // UI-015 (kat. C): hitSlop 14 → target efektif 44dp (ikon 16dp
+          // + padding 2 + hitSlop). Label sudah ada ("Hapus tanggal").
+          hitSlop={{ top: 14, bottom: 14, left: 14, right: 14 }}
+          accessible
+          accessibilityRole="button"
+          accessibilityLabel="Hapus tanggal"
+        >
           <Ionicons name="close-circle" size={iconSize} color={Colors.textTertiary} />
         </TouchableOpacity>
       ) : null}

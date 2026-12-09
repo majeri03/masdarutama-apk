@@ -13,6 +13,9 @@ import {
   Platform,
   BackHandler,
   Image,
+  Alert,
+  Linking,
+  TouchableWithoutFeedback,
 } from 'react-native';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -62,6 +65,10 @@ export const POSScreen: React.FC = () => {
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [loadingProducts, setLoadingProducts] = useState(false);
+  // UI-006/UI-120: gagal muat produk dulu diam-diam (hanya console.warn)
+  // sehingga grid kosong tanpa penjelasan. productsError memicu empty
+  // state error + tombol Muat Ulang.
+  const [productsError, setProductsError] = useState(false);
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -135,6 +142,13 @@ export const POSScreen: React.FC = () => {
           setActiveProductForUnit(null);
           return true;
         }
+        // UI-102: modal Keranjang Tersimpan dulu tidak diperiksa — Back
+        // malah pindah ke Dashboard sementara modal tetap true, jadi
+        // kembali ke Kasir modal muncul lagi tanpa diminta.
+        if (showHeldCartsModal) {
+          setShowHeldCartsModal(false);
+          return true;
+        }
         navigation.navigate('Dashboard');
         return true;
       };
@@ -142,7 +156,7 @@ export const POSScreen: React.FC = () => {
       const subscription = BackHandler.addEventListener('hardwareBackPress', onBackPress);
 
       return () => subscription.remove();
-    }, [navigation, showScanner, showAddCustomer, showSuccessModal, showCheckoutModal, showCartModal, showUnitModal, activeProductForUnit])
+    }, [navigation, showScanner, showAddCustomer, showSuccessModal, showCheckoutModal, showCartModal, showUnitModal, showHeldCartsModal, activeProductForUnit])
   );
 
   // Automatically select default customer when list is loaded or selectedCustomerId is cleared
@@ -204,6 +218,7 @@ export const POSScreen: React.FC = () => {
       });
       if (res.success && res.data) {
         const fetchedProducts = res.data.products;
+        setProductsError(false);
         if (resetList || pageNum === 1) {
           setProducts(fetchedProducts);
         } else {
@@ -212,9 +227,12 @@ export const POSScreen: React.FC = () => {
         if (res.data.pagination) {
           setTotalPages(res.data.pagination.totalPages || 1);
         }
+      } else {
+        setProductsError(true);
       }
     } catch (e) {
       console.warn('[POS] Error loading products:', e);
+      setProductsError(true);
     } finally {
       setLoadingProducts(false);
       setLoadingMore(false);
@@ -266,7 +284,8 @@ export const POSScreen: React.FC = () => {
       // Add immediately with primary unit
       addItem(product, units[0].unitId);
     } else {
-      AppToast.info('Eror', 'Produk tidak memiliki unit penjualan.');
+      // UI-007: 'Eror' typo -> 'Error'.
+      AppToast.info('Error', 'Produk tidak memiliki unit penjualan.');
     }
   };
 
@@ -292,6 +311,20 @@ export const POSScreen: React.FC = () => {
     if (!permission) {
       requestPermission();
     } else if (!permission.granted) {
+      // UI-009 (kat. D): bila izin ditolak permanen ("Jangan tanya lagi"),
+      // requestPermission tidak akan memunculkan dialog lagi — arahkan ke
+      // Pengaturan aplikasi, jangan hanya toast berulang.
+      if (permission.canAskAgain === false) {
+        Alert.alert(
+          'Izin Kamera Dibutuhkan',
+          'Izin kamera ditolak permanen. Aktifkan izin kamera di Pengaturan aplikasi supaya bisa memindai barcode.',
+          [
+            { text: 'Nanti', style: 'cancel' },
+            { text: 'Buka Pengaturan', onPress: () => Linking.openSettings() },
+          ],
+        );
+        return;
+      }
       AppToast.error('Izin Kamera', 'Aplikasi membutuhkan izin untuk menggunakan kamera.');
       requestPermission();
       return;
@@ -437,7 +470,8 @@ export const POSScreen: React.FC = () => {
         AppToast.error('Gagal', res.error || 'Transaksi gagal diproses.');
       }
     } catch (e) {
-      AppToast.info('Eror', 'Terjadi kesalahan sistem.');
+      // UI-007: 'Eror' typo -> 'Error'.
+      AppToast.info('Error', 'Terjadi kesalahan sistem.');
     } finally {
       setProcessingCheckout(false);
     }
@@ -542,7 +576,30 @@ export const POSScreen: React.FC = () => {
           data={products}
           keyExtractor={(item) => item.id}
           numColumns={2}
-          contentContainerStyle={styles.productsList}
+          // UI-101: footer keranjang absolut (76px) menutupi baris produk
+          // terakhir bila padding bawah hanya 8. 92px saat ada isi keranjang.
+          contentContainerStyle={[styles.productsList, items.length > 0 && { paddingBottom: 92 }]}
+          ListEmptyComponent={
+            productsError ? (
+              <View style={styles.productsEmptyBox}>
+                <Ionicons name="cloud-offline-outline" size={48} color={Colors.textTertiary} />
+                <Text style={styles.productsEmptyTitle}>Gagal memuat produk</Text>
+                <Text style={styles.productsEmptyMessage}>Periksa koneksi internet, lalu coba lagi.</Text>
+                <GradientButton
+                  title="Muat Ulang"
+                  onPress={() => loadProducts(searchQuery, selectedCategory as any, 1, true)}
+                  size="sm"
+                  style={{ marginTop: Spacing.md }}
+                />
+              </View>
+            ) : (
+              <View style={styles.productsEmptyBox}>
+                <Ionicons name="cube-outline" size={48} color={Colors.textTertiary} />
+                <Text style={styles.productsEmptyTitle}>Tidak ada produk</Text>
+                <Text style={styles.productsEmptyMessage}>Coba kata kunci atau kategori lain.</Text>
+              </View>
+            )
+          }
           renderItem={({ item }) => {
             const primaryUnit = item.productUnits?.find((pu) => pu.isPrimary) || item.productUnits?.[0];
             const imageUrl = item.productImages && item.productImages.length > 0 ? item.productImages[0].imageUrl : null;
@@ -555,6 +612,8 @@ export const POSScreen: React.FC = () => {
                         source={{ uri: imageUrl }}
                         style={styles.productImage}
                         resizeMode="cover"
+                        accessible
+                        accessibilityLabel={`Foto produk ${item.name}`}
                       />
                     ) : (
                       <Ionicons name="cube-outline" size={28} color="#FFFFFF" />
@@ -566,7 +625,7 @@ export const POSScreen: React.FC = () => {
                   <Text style={styles.productCode} numberOfLines={1}>
                     {item.code}
                   </Text>
-                  <Text style={styles.productPrice}>
+                  <Text style={styles.productPrice} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>
                     Rp {primaryUnit ? primaryUnit.sellPrice.toLocaleString('id-ID') : '0'}
                     <Text style={styles.unitNameText}>
                       /{primaryUnit?.unit?.name || 'unit'}
@@ -584,6 +643,9 @@ export const POSScreen: React.FC = () => {
                   <TouchableOpacity
                     style={styles.addButton}
                     onPress={() => triggerAddItem(item)}
+                    accessible
+                    accessibilityRole="button"
+                    accessibilityLabel={`Tambah ${item.name} ke keranjang`}
                   >
                     <Ionicons name="add" size={20} color="#FFFFFF" />
                     <Text style={styles.addButtonText}>Tambah</Text>
@@ -618,7 +680,7 @@ export const POSScreen: React.FC = () => {
             </View>
             <View>
               <Text style={styles.cartFooterLabel}>Total Pembayaran</Text>
-              <Text style={styles.cartFooterTotal}>
+              <Text style={styles.cartFooterTotal} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>
                 Rp {calculation.grandTotal.toLocaleString('id-ID')}
               </Text>
             </View>
@@ -630,12 +692,18 @@ export const POSScreen: React.FC = () => {
                 holdCart();
                 AppToast.success('Tersimpan', 'Keranjang disimpan sementara.');
               }}
+              accessible
+              accessibilityRole="button"
+              accessibilityLabel="Simpan keranjang sementara"
             >
               <Ionicons name="pause-outline" size={20} color="#FFFFFF" />
             </TouchableOpacity>
             <TouchableOpacity
               style={styles.cartFooterButton}
               onPress={() => setShowCartModal(true)}
+              accessible
+              accessibilityRole="button"
+              accessibilityLabel="Tinjau keranjang"
             >
               <Text style={styles.cartFooterButtonText}>Tinjau</Text>
               <Ionicons name="chevron-forward" size={18} color="#FFFFFF" />
@@ -646,38 +714,45 @@ export const POSScreen: React.FC = () => {
 
       {/* --- UNIT SELECTION MODAL --- */}
       <Modal visible={showUnitModal} transparent animationType="fade" onRequestClose={() => { setShowUnitModal(false); setActiveProductForUnit(null); }}>
-        <View style={styles.modalOverlay}>
-          <GlassCard padding={24} intensity={70} style={styles.unitModalCard}>
-            <Text style={styles.modalTitle}>Pilih Satuan</Text>
-            <Text style={styles.modalSubtitle}>
-              Pilih satuan penjualan untuk produk {activeProductForUnit?.name}
-            </Text>
-            <ScrollView style={{ maxHeight: 320 }} contentContainerStyle={{ flexGrow: 1 }}>
-              {activeProductForUnit?.productUnits?.map((pu) => (
-                <TouchableOpacity
-                  key={pu.id}
-                  style={styles.unitItem}
-                  onPress={() => handleSelectUnitAndAdd(pu.unitId)}
-                >
-                  <Text style={styles.unitItemName}>{pu.unit?.name}</Text>
-                  <Text style={styles.unitItemPrice}>
-                    Rp {pu.sellPrice.toLocaleString('id-ID')}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
-            <GradientButton
-              title="Batal"
-              onPress={() => {
-                setShowUnitModal(false);
-                setActiveProductForUnit(null);
-              }}
-              variant="outline"
-              fullWidth
-              style={styles.modalCancelBtn}
-            />
-          </GlassCard>
-        </View>
+        {/* UI-007 (kat. A): tap area gelap menutup modal pilih satuan.
+            Modal form (tambah pelanggan) sengaja TIDAK ditutup tap backdrop
+            supaya ketikan tidak hilang karena ketukan tak sengaja. */}
+        <TouchableWithoutFeedback onPress={() => { setShowUnitModal(false); setActiveProductForUnit(null); }}>
+          <View style={styles.modalOverlay}>
+            <TouchableWithoutFeedback>
+              <GlassCard padding={24} intensity={70} style={styles.unitModalCard}>
+                <Text style={styles.modalTitle}>Pilih Satuan</Text>
+                <Text style={styles.modalSubtitle}>
+                  Pilih satuan penjualan untuk produk {activeProductForUnit?.name}
+                </Text>
+                <ScrollView style={{ maxHeight: 320 }} contentContainerStyle={{ flexGrow: 1 }}>
+                  {activeProductForUnit?.productUnits?.map((pu) => (
+                    <TouchableOpacity
+                      key={pu.id}
+                      style={styles.unitItem}
+                      onPress={() => handleSelectUnitAndAdd(pu.unitId)}
+                    >
+                      <Text style={styles.unitItemName}>{pu.unit?.name}</Text>
+                      <Text style={styles.unitItemPrice}>
+                        Rp {pu.sellPrice.toLocaleString('id-ID')}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </ScrollView>
+                <GradientButton
+                  title="Batal"
+                  onPress={() => {
+                    setShowUnitModal(false);
+                    setActiveProductForUnit(null);
+                  }}
+                  variant="outline"
+                  fullWidth
+                  style={styles.modalCancelBtn}
+                />
+              </GlassCard>
+            </TouchableWithoutFeedback>
+          </View>
+        </TouchableWithoutFeedback>
       </Modal>
 
 
@@ -686,7 +761,13 @@ export const POSScreen: React.FC = () => {
         <View style={styles.modalOverlay}>
           <View style={[styles.modalContent, { maxHeight: '80%' }]}>
             <View style={styles.modalHeader}>
-              <TouchableOpacity onPress={() => setShowHeldCartsModal(false)}>
+              <TouchableOpacity
+                onPress={() => setShowHeldCartsModal(false)}
+                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                accessible
+                accessibilityRole="button"
+                accessibilityLabel="Tutup keranjang tersimpan"
+              >
                 <Ionicons name="close" size={24} color={Colors.textPrimary} />
               </TouchableOpacity>
               <Text style={styles.modalHeaderTitle}>Keranjang Tersimpan (Hold)</Text>
@@ -724,7 +805,22 @@ export const POSScreen: React.FC = () => {
                         <View style={{ flexDirection: 'row', gap: 8 }}>
                           <TouchableOpacity
                             style={{ backgroundColor: Colors.error + '20', padding: 10, borderRadius: 8 }}
-                            onPress={() => removeHeldCart(hc.id)}
+                            onPress={() => {
+                              // UI-109 (kat. C): keranjang yang ditahan bisa
+                              // berisi puluhan item — hapus harus dikonfirmasi.
+                              Alert.alert(
+                                'Hapus Keranjang Tersimpan?',
+                                `Keranjang ${cust ? cust.name : 'Pelanggan Umum'} (${totalItems} produk, Rp ${Math.max(0, grandTotal).toLocaleString('id-ID')}) akan dihapus permanen.`,
+                                [
+                                  { text: 'Batal', style: 'cancel' },
+                                  { text: 'Hapus', style: 'destructive', onPress: () => removeHeldCart(hc.id) },
+                                ],
+                              );
+                            }}
+                            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                            accessible
+                            accessibilityRole="button"
+                            accessibilityLabel={`Hapus keranjang tersimpan ${cust ? cust.name : 'Pelanggan Umum'}`}
                           >
                             <Ionicons name="trash" size={18} color={Colors.error} />
                           </TouchableOpacity>
@@ -735,6 +831,9 @@ export const POSScreen: React.FC = () => {
                               setShowHeldCartsModal(false);
                               AppToast.success('Dipanggil', 'Keranjang berhasil dipanggil.');
                             }}
+                            accessible
+                            accessibilityRole="button"
+                            accessibilityLabel={`Panggil kembali keranjang ${cust ? cust.name : 'Pelanggan Umum'}`}
                           >
                             <Ionicons name="play" size={18} color="#FFFFFF" />
                           </TouchableOpacity>
@@ -752,13 +851,43 @@ export const POSScreen: React.FC = () => {
       {/* --- CART REVIEW MODAL --- */}
       <Modal visible={showCartModal} animationType="slide" onRequestClose={() => setShowCartModal(false)}>
         <SafeAreaView style={styles.fullModalContainer}>
+          {/* UI-005: isi modal keranjang dulu tanpa KeyboardAvoidingView —
+              keyboard bisa menutupi kartu kalkulasi + tombol Lanjutkan saat
+              mengisi Qty/Diskon di baris bawah. */}
+          <KeyboardAvoidingView
+            behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+            style={{ flex: 1 }}
+          >
           {/* Header */}
           <View style={styles.modalHeader}>
-            <TouchableOpacity onPress={() => setShowCartModal(false)}>
+            <TouchableOpacity
+              onPress={() => setShowCartModal(false)}
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              accessible
+              accessibilityRole="button"
+              accessibilityLabel="Kembali ke kasir"
+            >
               <Ionicons name="arrow-back" size={24} color={Colors.textPrimary} />
             </TouchableOpacity>
             <Text style={styles.modalHeaderTitle}>Detail Keranjang</Text>
-            <TouchableOpacity onPress={clearCart}>
+            <TouchableOpacity
+              onPress={() => {
+                // UI-109 (kat. C): satu ketukan tak sengaja mengosongkan
+                // seluruh keranjang — harus dikonfirmasi.
+                Alert.alert(
+                  'Kosongkan Keranjang?',
+                  'Semua item di keranjang akan dihapus.',
+                  [
+                    { text: 'Batal', style: 'cancel' },
+                    { text: 'Kosongkan', style: 'destructive', onPress: clearCart },
+                  ],
+                );
+              }}
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              accessible
+              accessibilityRole="button"
+              accessibilityLabel="Kosongkan keranjang"
+            >
               <Text style={styles.clearCartText}>Kosongkan</Text>
             </TouchableOpacity>
           </View>
@@ -883,7 +1012,13 @@ export const POSScreen: React.FC = () => {
                     <Text style={styles.cartItemName}>{item.productName}</Text>
                     <Text style={styles.cartItemCode}>{item.productCode}</Text>
                   </View>
-                  <TouchableOpacity onPress={() => removeItem(item.id)}>
+                  <TouchableOpacity
+                    onPress={() => removeItem(item.id)}
+                    hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                    accessible
+                    accessibilityRole="button"
+                    accessibilityLabel={`Hapus ${item.productName} dari keranjang`}
+                  >
                     <Ionicons name="trash-outline" size={20} color={Colors.error} />
                   </TouchableOpacity>
                 </View>
@@ -899,6 +1034,10 @@ export const POSScreen: React.FC = () => {
                           item.unitId === unit.unitId && styles.cartUnitBadgeActive,
                         ]}
                         onPress={() => updateItemUnit(item.id, unit.unitId)}
+                        hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
+                        accessible
+                        accessibilityRole="button"
+                        accessibilityLabel={`Satuan ${unit.unitName} untuk ${item.productName}`}
                       >
                         <Text
                           style={[
@@ -916,6 +1055,10 @@ export const POSScreen: React.FC = () => {
                     <TouchableOpacity
                       style={styles.qtyBtn}
                       onPress={() => updateQuantity(item.id, item.quantity - 1)}
+                      hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                      accessible
+                      accessibilityRole="button"
+                      accessibilityLabel={`Kurangi jumlah ${item.productName}`}
                     >
                       <Ionicons name="remove" size={16} color="#FFFFFF" />
                     </TouchableOpacity>
@@ -923,6 +1066,7 @@ export const POSScreen: React.FC = () => {
                       style={styles.qtyInput}
                       keyboardType="numeric"
                       value={String(item.quantity)}
+                      accessibilityLabel={`Jumlah ${item.productName}`}
                       onChangeText={(val) => {
                         const num = parseInt(val.replace(/[^0-9]/g, ''), 10);
                         if (!isNaN(num)) {
@@ -940,6 +1084,10 @@ export const POSScreen: React.FC = () => {
                     <TouchableOpacity
                       style={styles.qtyBtn}
                       onPress={() => updateQuantity(item.id, item.quantity + 1)}
+                      hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                      accessible
+                      accessibilityRole="button"
+                      accessibilityLabel={`Tambah jumlah ${item.productName}`}
                     >
                       <Ionicons name="add" size={16} color="#FFFFFF" />
                     </TouchableOpacity>
@@ -1020,6 +1168,7 @@ export const POSScreen: React.FC = () => {
               style={styles.checkoutBtn}
             />
           </GlassCard>
+          </KeyboardAvoidingView>
         </SafeAreaView>
       </Modal>
 
@@ -1045,7 +1194,7 @@ export const POSScreen: React.FC = () => {
             {/* Total Summary */}
             <GlassCard padding={20} style={styles.paymentSummary}>
               <Text style={styles.summaryLabel}>GRAND TOTAL</Text>
-              <Text style={styles.summaryValue}>
+              <Text style={styles.summaryValue} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6}>
                 Rp {calculation.grandTotal.toLocaleString('id-ID')}
               </Text>
             </GlassCard>
@@ -1055,8 +1204,13 @@ export const POSScreen: React.FC = () => {
             <View style={styles.methodGrid}>
               {[
                 { type: 'CASH', label: 'Tunai', icon: 'cash-outline' },
-                { type: 'TRANSFER', label: 'Transfer', icon: 'logo-usd' },
+                // UI-007: 'logo-usd' diganti 'swap-horizontal-outline'
+                // supaya konsisten dengan getPaymentMethodIcon.
+                { type: 'TRANSFER', label: 'Transfer', icon: 'swap-horizontal-outline' },
                 { type: 'QRIS', label: 'QRIS', icon: 'qr-code-outline' },
+                // UI-105: DEBIT_CARD dulu hilang dari grid padahal backend
+                // mengenalnya — kasir tidak bisa mencatat Kartu Debit.
+                { type: 'DEBIT_CARD', label: 'Kartu Debit', icon: 'card-outline' },
                 { type: 'CREDIT', label: 'Piutang', icon: 'calendar-outline' },
               ].map((m) => (
                 <TouchableOpacity
@@ -1065,6 +1219,9 @@ export const POSScreen: React.FC = () => {
                     styles.methodCard,
                     paymentMethod === m.type && styles.methodCardActive,
                   ]}
+                  accessible
+                  accessibilityRole="button"
+                  accessibilityLabel={`Bayar ${m.label}`}
                   onPress={() => {
                     // QA fix M-29: jangan biarkan Piutang dipilih untuk UMUM.
                     if (m.type === 'CREDIT') {
@@ -1074,6 +1231,10 @@ export const POSScreen: React.FC = () => {
                         return;
                       }
                     }
+                    // UI-011 (kat. C): nominal bayar/DP dari metode lama
+                    // tidak boleh terbawa ke metode baru (mis. tunai
+                    // Rp 100.000 jadi DP piutang).
+                    setPaidAmount('');
                     setPaymentMethod(m.type as PaymentMethod);
                   }}
                 >
@@ -1178,8 +1339,8 @@ export const POSScreen: React.FC = () => {
               </View>
             )}
 
-            {/* Bukti Transfer / QRIS */}
-            {(paymentMethod === 'TRANSFER' || paymentMethod === 'QRIS') && (
+            {/* Bukti Transfer / QRIS / Kartu Debit */}
+            {(paymentMethod === 'TRANSFER' || paymentMethod === 'QRIS' || paymentMethod === 'DEBIT_CARD') && (
               <View style={{ marginVertical: Spacing.sm }}>
                 <ProofImageUploader
                   label="Foto Bukti Transfer / QRIS"
@@ -1399,7 +1560,7 @@ const styles = StyleSheet.create({
   },
   categoryBadge: {
     paddingHorizontal: Spacing.md,
-    paddingVertical: 6,
+    paddingVertical: 10,
     borderRadius: BorderRadius.full,
     backgroundColor: Colors.glass,
     borderWidth: 1,
@@ -1423,6 +1584,26 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  // UI-120: empty state grid produk (gagal muat / tidak ada produk).
+  productsEmptyBox: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: Spacing['4xl'],
+    paddingHorizontal: Spacing.xl,
+    gap: Spacing.sm,
+  },
+  productsEmptyTitle: {
+    fontSize: FontSize.md,
+    fontWeight: FontWeight.bold,
+    color: Colors.textPrimary,
+    textAlign: 'center',
+  },
+  productsEmptyMessage: {
+    fontSize: FontSize.sm,
+    color: Colors.textTertiary,
+    textAlign: 'center',
+  },
   productsList: {
     padding: Spacing.sm,
   },
@@ -1431,7 +1612,9 @@ const styles = StyleSheet.create({
     padding: Spacing.xs,
   },
   productCard: {
-    height: 230,
+    // UI-008: tinggi tetap 230 + harga tanpa numberOfLines membuat harga
+    // besar meluber keluar kartu. minHeight membiarkan kartu tumbuh.
+    minHeight: 230,
     justifyContent: 'space-between',
   },
   productIconBg: {
@@ -1474,7 +1657,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: Colors.primary,
     borderRadius: BorderRadius.sm,
-    height: 36,
+    height: 44,
     gap: 4,
     marginTop: Spacing.sm,
   },
@@ -1506,6 +1689,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: Spacing.md,
+    flex: 1,
+    flexShrink: 1,
+    minWidth: 0,
   },
   cartIconWrapper: {
     width: 44,
@@ -1724,7 +1910,7 @@ const styles = StyleSheet.create({
   },
   cartUnitBadge: {
     paddingHorizontal: 8,
-    paddingVertical: 4,
+    paddingVertical: 8,
     borderRadius: BorderRadius.sm,
     backgroundColor: Colors.glass,
     borderWidth: 1,
@@ -1753,8 +1939,8 @@ const styles = StyleSheet.create({
     borderColor: Colors.glassBorder,
   },
   qtyBtn: {
-    width: 32,
-    height: 32,
+    width: 40,
+    height: 40,
     borderRadius: BorderRadius.full,
     backgroundColor: Colors.primary + '14',  // WS-9: merah merek lembut, dulu ungu lavender
     alignItems: 'center',

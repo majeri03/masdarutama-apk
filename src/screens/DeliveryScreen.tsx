@@ -12,6 +12,8 @@ import {
   ActivityIndicator,
   RefreshControl,
   Image,
+  KeyboardAvoidingView,
+  Platform,
 } from 'react-native';
 import { useNavigation, useFocusEffect, useRoute } from '@react-navigation/native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -19,7 +21,7 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 import { Colors, Spacing, FontSize, FontWeight, BorderRadius, Shadow } from '../constants/theme';
-import { GlassCard, GradientButton, ProofImageUploader } from '../components/ui';
+import { GlassCard, GradientButton, ProofImageUploader, EmptyState } from '../components/ui';
 import { DatePickerInput } from '../components/ui/DatePickerInput';
 import { deliveryService } from '../services/delivery.service';
 import { masterService } from '../services/master.service';
@@ -29,6 +31,7 @@ import { uploadService } from '../services/upload.service';
 import { AppToast } from '../utils/toast';
 import { useDebouncedValue } from '../utils/debounce';
 import { toLocalDateString } from '../utils/dates';
+import { formatDate } from '../utils/formatters';
 import { generateInvoiceHtml, getInvoicePdfPageSize, getStoreSettings } from '../utils/invoicePdf';
 import { useInvoiceLayoutStore } from '../stores/invoice-layout.store';
 import { acquirePrintLock, releasePrintLock } from '../utils/printLock';
@@ -100,12 +103,41 @@ const isDerivedVehicle = (fleet: any[], driverName: string, vehicleVal: string):
   );
 };
 
+// ── UI fix 9 Des 2026: tanggal aman (zona WITA + guard invalid) ────────
+// `new Date(tanggalRusak).toLocaleDateString(...)` menampilkan teks
+// "Invalid Date" di layar; helper ini mengembalikan null supaya tampil '-'.
+const safeDate = (value: string | null | undefined): Date | null => {
+  if (!value) return null;
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? null : d;
+};
+/** "09 Desember 2026" (dipakai kartu & modal detail), '-' kalau invalid. */
+const formatDateLong = (value: string | null | undefined): string => {
+  const d = safeDate(value);
+  if (!d) return '-';
+  return d.toLocaleDateString('id-ID', { timeZone: 'Asia/Makassar', day: '2-digit', month: 'long', year: 'numeric' });
+};
+/** "09 Des" (baris tabel, tahun tampil di baris bawahnya), '-' kalau invalid. */
+const formatDateShort = (value: string | null | undefined): string => {
+  const d = safeDate(value);
+  if (!d) return '-';
+  return d.toLocaleDateString('id-ID', { timeZone: 'Asia/Makassar', day: '2-digit', month: 'short' });
+};
+/** Tahun "2026" (baris bawah tanggal tabel), '-' kalau invalid. */
+const formatDateYear = (value: string | null | undefined): string => {
+  const d = safeDate(value);
+  return d ? String(d.getFullYear()) : '-';
+};
+
 export const DeliveryScreen: React.FC = () => {
   const navigation = useNavigation<any>();
   const route = useRoute<any>();
   const { isAdmin } = useAuthStore();
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  // UI fix 9 Des 2026 (kat. D, pola Riwayat): gagal muat jangan tampil
+  // daftar kosong palsu — tampilkan pesan gagal + tombol "Coba Lagi".
+  const [loadError, setLoadError] = useState(false);
   const [deliveryOrders, setDeliveryOrders] = useState<DeliveryOrder[]>([]);
   const [search, setSearch] = useState('');
 
@@ -239,6 +271,10 @@ export const DeliveryScreen: React.FC = () => {
   // Zoom Image Modal
   const [zoomImageUrl, setZoomImageUrl] = useState<string | null>(null);
   const [showZoomModal, setShowZoomModal] = useState(false);
+  // UI fix 9 Des 2026: foto bukti gagal dimuat — tampilkan placeholder dan
+  // sembunyikan badge "Terverifikasi" (bukti yang tak terlihat tak boleh
+  // diklaim terverifikasi). Direset tiap kali modal detail dibuka.
+  const [proofImageFailed, setProofImageFailed] = useState(false);
 
   // Create DO Modal
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -398,6 +434,7 @@ export const DeliveryScreen: React.FC = () => {
     const showFullSpinner = !firstLoadDoneRef.current;
     if (showFullSpinner) setLoading(true);
     else setRefreshing(true);
+    setLoadError(false);
     try {
       const res = await deliveryService.getDeliveryOrders({
         search: (searchOverride ?? searchRef.current) || undefined,
@@ -413,9 +450,12 @@ export const DeliveryScreen: React.FC = () => {
       if (mySeq !== loadSeqRef.current) return;
       if (res.success && res.data) {
         applyDoFirstPage(res.data as DeliveryOrder[]);
+      } else {
+        setLoadError(true);
       }
     } catch (e) {
       console.warn('[DELIVERY] Error loading DOs:', e);
+      if (mySeq === loadSeqRef.current) setLoadError(true);
     } finally {
       if (mySeq === loadSeqRef.current) {
         firstLoadDoneRef.current = true;
@@ -443,6 +483,21 @@ export const DeliveryScreen: React.FC = () => {
     setRefreshing(true);
     loadData();
   };
+
+  // UI fix 9 Des 2026: filter status & tanggal LANGSUNG diterapkan
+  // (auto-reload) — dulu badge status & pemilih tanggal hanya mengubah
+  // state, daftar baru berubah setelah ketuk "Terapkan Filter" (tombol itu
+  // dihapus). Pencarian teks tetap diterapkan saat tekan Enter / hapus
+  // (input teks butuh konfirmasi ketik selesai). Pemuatan pertama dilewati
+  // karena sudah dimuat useFocusEffect di atas.
+  const filtersAutoRef = useRef(false);
+  useEffect(() => {
+    if (!filtersAutoRef.current) {
+      filtersAutoRef.current = true;
+      return;
+    }
+    loadData();
+  }, [statusFilter, startDate, endDate, loadData]);
 
   const loadMasterData = async () => {
     try {
@@ -758,6 +813,10 @@ export const DeliveryScreen: React.FC = () => {
   };
 
   const openEditModal = (item: DeliveryOrder) => {
+    // UI fix 9 Des 2026: tutup modal detail DULU sebelum membuka modal
+    // Edit — dulu modal Edit dibuka di atas modal detail (dua modal
+    // bertumpuk: tombol kembali membingungkan & backdrop ganda).
+    setShowDetailsModal(false);
     const rawNotes = item.notes || '';
     const cleanNotes = rawNotes
       .replace(/\[BUKTI_KIRIM\]:\s*[^\s\]\n]+/g, '')
@@ -1118,30 +1177,31 @@ export const DeliveryScreen: React.FC = () => {
       <TouchableOpacity
         onPress={() => {
           setSelectedDO(item);
+          setProofImageFailed(false);
           setShowDetailsModal(true);
         }}
       >
         <GlassCard padding={16} style={styles.doCard}>
           <View style={styles.rowBetween}>
-            <Text style={styles.doNumber}>{item.doNumber}</Text>
+            <Text style={[styles.doNumber, { flexShrink: 1 }]} numberOfLines={1}>{item.doNumber}</Text>
             <View style={[styles.statusBadge, { backgroundColor: statusColor + '15', borderColor: statusColor }]}>
-              <Text style={[styles.statusText, { color: statusColor }]}>{item.status}</Text>
+              <Text style={[styles.statusText, { color: statusColor }]} numberOfLines={1}>{item.status}</Text>
             </View>
           </View>
           
-          <Text style={styles.customerName}>{item.customer?.name ?? '-'}</Text>
-          <Text style={styles.deliveryDate}>
-            <Ionicons name="calendar-outline" size={12} color={Colors.textTertiary} /> {new Date(item.deliveryDate).toLocaleDateString('id-ID', { timeZone: 'Asia/Makassar', day: '2-digit', month: 'long', year: 'numeric' })}
+          <Text style={styles.customerName} numberOfLines={1}>{item.customer?.name ?? '-'}</Text>
+          <Text style={styles.deliveryDate} numberOfLines={1}>
+            <Ionicons name="calendar-outline" size={12} color={Colors.textTertiary} /> {formatDateLong(item.deliveryDate)}
           </Text>
 
           <View style={styles.divider} />
 
           <View style={styles.rowBetween}>
-            <View style={{ gap: 2 }}>
-              <Text style={styles.driverInfo}>Sopir: {item.driver || '-'}</Text>
-              <Text style={styles.driverInfo}>Mobil: {item.vehicle || '-'}</Text>
+            <View style={{ gap: 2, flexShrink: 1 }}>
+              <Text style={styles.driverInfo} numberOfLines={1}>Sopir: {item.driver || '-'}</Text>
+              <Text style={styles.driverInfo} numberOfLines={1}>Mobil: {item.vehicle || '-'}</Text>
             </View>
-            <Text style={styles.itemsCount}>{item.deliveryItems?.length ?? 0} Produk</Text>
+            <Text style={styles.itemsCount} numberOfLines={1}>{item.deliveryItems?.length ?? 0} Produk</Text>
           </View>
         </GlassCard>
       </TouchableOpacity>
@@ -1160,44 +1220,64 @@ export const DeliveryScreen: React.FC = () => {
     <SafeAreaView style={styles.container}>
       {/* Header */}
       <View style={styles.header}>
-        <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backBtn}>
+        <TouchableOpacity
+          onPress={() => navigation.goBack()}
+          style={styles.backBtn}
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          accessibilityRole="button"
+          accessibilityLabel="Kembali"
+        >
           <Ionicons name="arrow-back" size={24} color={Colors.textPrimary} />
         </TouchableOpacity>
-        <Text style={styles.headerTitle}>PENGIRIMAN & SURAT JALAN</Text>
-        <TouchableOpacity onPress={() => setShowCreateModal(true)} style={styles.addBtn}>
+        <Text style={styles.headerTitle} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85}>PENGIRIMAN & SURAT JALAN</Text>
+        <TouchableOpacity
+          onPress={() => setShowCreateModal(true)}
+          style={styles.addBtn}
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          accessibilityRole="button"
+          accessibilityLabel="Buat Surat Jalan baru"
+        >
           <Ionicons name="add" size={24} color={Colors.primaryStart} />
         </TouchableOpacity>
       </View>
 
-      {/* Filter & Search */}
+      {/* Filter & Search — UI fix 9 Des 2026: 2 baris supaya tidak sempit
+          di layar 360px. Baris 1 = pencarian lebar penuh; baris 2 = filter
+          tanggal. Status & tanggal langsung diterapkan (auto-reload), jadi
+          tombol "Terapkan Filter" dihapus. */}
       <View style={{ ...styles.filterSection, gap: Spacing.sm }}>
-        <View style={{ flexDirection: 'row', gap: Spacing.sm }}>
-          <View style={[styles.searchWrapper, { flex: 1 }]}>
-            <Ionicons name="search-outline" size={18} color={Colors.textTertiary} />
-            <TextInput
-              style={styles.searchInput}
-              placeholder="Cari No. DO, Pelanggan..."
-              placeholderTextColor={Colors.textTertiary}
-              value={search}
-              onChangeText={(text) => {
-                setSearch(text);
-                searchRef.current = text;
+        <View style={[styles.searchWrapper, { flex: 1 }]}>
+          <Ionicons name="search-outline" size={18} color={Colors.textTertiary} />
+          <TextInput
+            style={styles.searchInput}
+            placeholder="Cari No. DO, Pelanggan..."
+            placeholderTextColor={Colors.textTertiary}
+            value={search}
+            onChangeText={(text) => {
+              setSearch(text);
+              searchRef.current = text;
+            }}
+            onSubmitEditing={() => loadData()}
+            returnKeyType="search"
+          />
+          {!!search && (
+            <TouchableOpacity
+              onPress={() => {
+                setSearch('');
+                searchRef.current = '';
+                loadData('');
               }}
-              onSubmitEditing={() => loadData()}
-            />
-            {!!search && (
-              <TouchableOpacity
-                onPress={() => {
-                  setSearch('');
-                  searchRef.current = '';
-                  loadData('');
-                }}
-                style={{ padding: 4 }}
-              >
-                <Ionicons name="close-circle" size={18} color={Colors.textTertiary} />
-              </TouchableOpacity>
-            )}
-          </View>
+              style={{ padding: 4 }}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessibilityRole="button"
+              accessibilityLabel="Hapus pencarian"
+            >
+              <Ionicons name="close-circle" size={18} color={Colors.textTertiary} />
+            </TouchableOpacity>
+          )}
+        </View>
+
+        <View style={{ flexDirection: 'row', gap: Spacing.sm }}>
           <View style={[styles.searchWrapper, { flex: 1, paddingHorizontal: 4 }]}>
             <DatePickerInput 
               value={startDate} 
@@ -1216,16 +1296,13 @@ export const DeliveryScreen: React.FC = () => {
           </View>
         </View>
 
-        <View style={{flexDirection: 'row', justifyContent: 'flex-end', marginTop: 4}}>
-           <TouchableOpacity onPress={() => loadData()} style={{backgroundColor: Colors.primaryStart, paddingHorizontal: 16, paddingVertical: 8, borderRadius: 8}}>
-             <Text style={{color: '#fff', fontSize: 12, fontWeight: 'bold'}}>Terapkan Filter</Text>
-           </TouchableOpacity>
-        </View>
-
         <ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator={false} contentContainerStyle={styles.statusFilters}>
           <TouchableOpacity
             style={[styles.filterBadge, statusFilter === '' && styles.filterBadgeActive]}
             onPress={() => setStatusFilter('')}
+            accessibilityRole="button"
+            accessibilityLabel="Filter status: Semua"
+            accessibilityState={{ selected: statusFilter === '' }}
           >
             <Text style={[styles.filterText, statusFilter === '' && styles.filterTextActive]}>Semua</Text>
           </TouchableOpacity>
@@ -1234,6 +1311,9 @@ export const DeliveryScreen: React.FC = () => {
               key={st}
               style={[styles.filterBadge, statusFilter === st && styles.filterBadgeActive]}
               onPress={() => setStatusFilter(st)}
+              accessibilityRole="button"
+              accessibilityLabel={`Filter status: ${getStatusLabel(st)}`}
+              accessibilityState={{ selected: statusFilter === st }}
             >
               <Text style={[styles.filterText, statusFilter === st && styles.filterTextActive]}>
                 {st === 'IN_TRANSIT' ? 'DALAM PERJALANAN' : st}
@@ -1248,15 +1328,29 @@ export const DeliveryScreen: React.FC = () => {
         <View style={styles.loadingContainer}>
           <ActivityIndicator size="large" color={Colors.primaryStart} />
         </View>
+      ) : loadError && deliveryOrders.length === 0 ? (
+        <View style={styles.emptyContainer}>
+          <Ionicons name="cloud-offline-outline" size={48} color={Colors.textTertiary} />
+          <Text style={styles.emptyTitle}>Gagal memuat Surat Jalan</Text>
+          <Text style={styles.emptyDesc}>Periksa koneksi internet, lalu coba lagi.</Text>
+          <GradientButton
+            title="Coba Lagi"
+            onPress={() => loadData()}
+            size="sm"
+            style={{ marginTop: Spacing.sm }}
+          />
+        </View>
       ) : (
         <View style={{ flex: 1 }}>
-          {/* Table Header — flex proporsional */}
+          {/* Table Header — flex proporsional (UI fix 9 Des 2026: kolom
+              AKSI dilebarkan 0.55 -> 0.7 supaya 2 tombol ikon muat di 360px;
+              padding horizontal 16 -> 12). */}
           <View style={styles.tableHeader}>
-            <Text style={[styles.tableHeaderText, { flex: 1.2 }]}>NO. DO</Text>
-            <Text style={[styles.tableHeaderText, { flex: 0.85 }]}>TGL</Text>
-            <Text style={[styles.tableHeaderText, { flex: 1.5 }]}>PELANGGAN</Text>
-            <Text style={[styles.tableHeaderText, { flex: 0.75, textAlign: 'center' }]}>STATUS</Text>
-            <Text style={[styles.tableHeaderText, { flex: 0.55, textAlign: 'center' }]}>AKSI</Text>
+            <Text style={[styles.tableHeaderText, { flex: 1.1 }]} numberOfLines={1}>NO. DO</Text>
+            <Text style={[styles.tableHeaderText, { flex: 0.8 }]} numberOfLines={1}>TGL</Text>
+            <Text style={[styles.tableHeaderText, { flex: 1.4 }]} numberOfLines={1}>PELANGGAN</Text>
+            <Text style={[styles.tableHeaderText, { flex: 0.7, textAlign: 'center' }]} numberOfLines={1}>STATUS</Text>
+            <Text style={[styles.tableHeaderText, { flex: 0.7, textAlign: 'center' }]} numberOfLines={1}>AKSI</Text>
           </View>
 
           <FlatList
@@ -1278,10 +1372,15 @@ export const DeliveryScreen: React.FC = () => {
               ) : null
             }
             ListEmptyComponent={
-              <View style={styles.emptyContainer}>
-                <Ionicons name="paper-plane-outline" size={48} color={Colors.textTertiary} />
-                <Text style={styles.emptyText}>Tidak ada data Surat Jalan ditemukan.</Text>
-              </View>
+              <EmptyState
+                icon="paper-plane-outline"
+                title="Belum ada Surat Jalan"
+                message={
+                  search || statusFilter || startDate || endDate
+                    ? 'Tidak ada Surat Jalan sesuai pencarian atau filter yang dipilih.'
+                    : 'Surat Jalan yang dibuat akan tampil di sini.'
+                }
+              />
             }
             renderItem={({ item, index }) => {
               const statusColor = getStatusColor(item.status);
@@ -1294,29 +1393,32 @@ export const DeliveryScreen: React.FC = () => {
                   style={[styles.tableRow, index % 2 === 1 && styles.tableRowAlt]}
                   onPress={() => {
                     setSelectedDO(item);
+                    setProofImageFailed(false);
                     setShowDetailsModal(true);
                   }}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Detail Surat Jalan ${item.doNumber}`}
                 >
                   {/* NO DO */}
                   <Text
-                    style={[styles.tableRowText, { flex: 1.2, fontWeight: 'bold', color: Colors.primaryStart }]}
+                    style={[styles.tableRowText, { flex: 1.1, fontWeight: 'bold', color: Colors.primaryStart }]}
                     numberOfLines={1}
                   >
                     {item.doNumber}
                   </Text>
 
-                  {/* Tanggal (dd MMM) */}
-                  <View style={{ flex: 0.85 }}>
-                    <Text style={[styles.tableRowText, { fontSize: 10 }]}>
-                      {new Date(item.deliveryDate).toLocaleDateString('id-ID', { timeZone: 'Asia/Makassar', day: '2-digit', month: 'short' })}
+                  {/* Tanggal (dd MMM) — guard tanggal invalid, zona WITA */}
+                  <View style={{ flex: 0.8 }}>
+                    <Text style={[styles.tableRowText, { fontSize: 10 }]} numberOfLines={1}>
+                      {formatDateShort(item.deliveryDate)}
                     </Text>
-                    <Text style={{ fontSize: 9, color: Colors.textTertiary }}>
-                      {new Date(item.deliveryDate).getFullYear()}
+                    <Text style={{ fontSize: 9, color: Colors.textTertiary }} numberOfLines={1}>
+                      {formatDateYear(item.deliveryDate)}
                     </Text>
                   </View>
 
                   {/* Pelanggan */}
-                  <View style={{ flex: 1.5 }}>
+                  <View style={{ flex: 1.4 }}>
                     <Text style={[styles.tableRowText, { fontSize: 11 }]} numberOfLines={1}>
                       {item.customer?.name ?? '-'}
                     </Text>
@@ -1326,23 +1428,33 @@ export const DeliveryScreen: React.FC = () => {
                   </View>
 
                   {/* Status badge */}
-                  <View style={{ flex: 0.75, alignItems: 'center' }}>
+                  <View style={{ flex: 0.7, alignItems: 'center' }}>
                     <View style={[
                       styles.statusBadge,
                       { backgroundColor: statusColor + '15', borderColor: statusColor, alignSelf: 'center', margin: 0 }
                     ]}>
-                      <Text style={[styles.statusText, { color: statusColor, fontSize: 9 }]}>
+                      <Text style={[styles.statusText, { color: statusColor, fontSize: 9 }]} numberOfLines={1}>
                         {shortStatus}
                       </Text>
                     </View>
                   </View>
 
                   {/* Aksi: print + share */}
-                  <View style={{ flex: 0.55, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 }}>
-                    <TouchableOpacity onPress={() => handlePrintDO(item)} hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}>
+                  <View style={{ flex: 0.7, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 }}>
+                    <TouchableOpacity
+                      onPress={() => handlePrintDO(item)}
+                      hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Cetak Surat Jalan ${item.doNumber}`}
+                    >
                       <Ionicons name="print-outline" size={16} color={Colors.primaryStart} />
                     </TouchableOpacity>
-                    <TouchableOpacity onPress={() => handleShareDO(item)} hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}>
+                    <TouchableOpacity
+                      onPress={() => handleShareDO(item)}
+                      hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Bagikan PDF Surat Jalan ${item.doNumber}`}
+                    >
                       <Ionicons name="share-social-outline" size={16} color={Colors.success} />
                     </TouchableOpacity>
                   </View>
@@ -1358,65 +1470,83 @@ export const DeliveryScreen: React.FC = () => {
         {selectedDO && (
           <SafeAreaView style={styles.modalContainer}>
             <View style={styles.modalHeader}>
-              <TouchableOpacity onPress={() => setShowDetailsModal(false)} style={styles.backBtn}>
+              <TouchableOpacity
+                onPress={() => setShowDetailsModal(false)}
+                style={styles.backBtn}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                accessibilityRole="button"
+                accessibilityLabel="Tutup detail Surat Jalan"
+              >
                 <Ionicons name="arrow-back" size={24} color={Colors.textPrimary} />
               </TouchableOpacity>
-              <Text style={styles.modalHeaderTitle}>Detail Surat Jalan</Text>
+              <Text style={styles.modalHeaderTitle} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85}>Detail Surat Jalan</Text>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                 {isAdmin() && (
-                  <TouchableOpacity onPress={() => openEditModal(selectedDO)} style={[styles.deleteBtn, { backgroundColor: Colors.primary + '15' }]}>
+                  <TouchableOpacity
+                    onPress={() => openEditModal(selectedDO)}
+                    style={[styles.deleteBtn, { backgroundColor: Colors.primary + '15' }]}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                    accessibilityRole="button"
+                    accessibilityLabel="Edit Surat Jalan"
+                  >
                     <Ionicons name="create-outline" size={20} color={Colors.primary} />
                   </TouchableOpacity>
                 )}
                 {isAdmin() && (
-                  <TouchableOpacity onPress={() => handleDeleteDO(selectedDO.id)} style={styles.deleteBtn}>
+                  <TouchableOpacity
+                    onPress={() => handleDeleteDO(selectedDO.id)}
+                    style={styles.deleteBtn}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                    accessibilityRole="button"
+                    accessibilityLabel="Hapus Surat Jalan"
+                  >
                     <Ionicons name="trash-outline" size={20} color={Colors.error} />
                   </TouchableOpacity>
                 )}
               </View>
             </View>
 
-            <ScrollView style={styles.modalScroll} contentContainerStyle={styles.modalContent}>
+            <ScrollView style={styles.modalScroll} contentContainerStyle={styles.modalContent} keyboardShouldPersistTaps="handled">
               <GlassCard padding={16} style={styles.detailsCard}>
                 <View style={styles.rowBetween}>
-                  <Text style={styles.detailsDoNum}>{selectedDO.doNumber}</Text>
+                  <Text style={[styles.detailsDoNum, { flexShrink: 1 }]} numberOfLines={1}>{selectedDO.doNumber}</Text>
                   <View style={[styles.statusBadge, { backgroundColor: getStatusColor(selectedDO.status) + '15', borderColor: getStatusColor(selectedDO.status) }]}>
-                    <Text style={[styles.statusText, { color: getStatusColor(selectedDO.status) }]}>{selectedDO.status}</Text>
+                    <Text style={[styles.statusText, { color: getStatusColor(selectedDO.status) }]} numberOfLines={1}>{selectedDO.status}</Text>
                   </View>
                 </View>
 
                 <View style={styles.divider} />
 
                 <Text style={styles.detailsLabel}>PELANGGAN</Text>
-                <Text style={styles.detailsVal}>{selectedDO.customer?.name ?? '-'}</Text>
-                {selectedDO.customer?.phone && <Text style={styles.detailsSubVal}>Telp: {selectedDO.customer.phone}</Text>}
-                {selectedDO.customer?.address && <Text style={styles.detailsSubVal}>Alamat: {selectedDO.customer.address}</Text>}
+                <Text style={styles.detailsVal} numberOfLines={2}>{selectedDO.customer?.name ?? '-'}</Text>
+                {selectedDO.customer?.phone && <Text style={styles.detailsSubVal} numberOfLines={1}>Telp: {selectedDO.customer.phone}</Text>}
+                {selectedDO.customer?.address && <Text style={styles.detailsSubVal} numberOfLines={2}>Alamat: {selectedDO.customer.address}</Text>}
 
                 <View style={styles.divider} />
 
                 <View style={styles.rowBetween}>
-                  <View>
+                  <View style={{ flexShrink: 1 }}>
                     <Text style={styles.detailsLabel}>TANGGAL KIRIM</Text>
-                    <Text style={styles.detailsVal}>
-                      {new Date(selectedDO.deliveryDate).toLocaleDateString('id-ID', { timeZone: 'Asia/Makassar', day: '2-digit', month: 'long', year: 'numeric' })}
+                    <Text style={styles.detailsVal} numberOfLines={1}>
+                      {formatDateLong(selectedDO.deliveryDate)}
                     </Text>
                   </View>
-                  <View style={{ alignItems: 'flex-end' }}>
+                  <View style={{ alignItems: 'flex-end', flexShrink: 1 }}>
                     <Text style={styles.detailsLabel}>PEMBUAT</Text>
-                    <Text style={styles.detailsVal}>{selectedDO.createdBy.name}</Text>
+                    <Text style={styles.detailsVal} numberOfLines={1}>{selectedDO.createdBy.name}</Text>
                   </View>
                 </View>
 
                 <View style={styles.divider} />
 
                 <View style={styles.rowBetween}>
-                  <View>
+                  <View style={{ flexShrink: 1 }}>
                     <Text style={styles.detailsLabel}>SOPIR</Text>
-                    <Text style={styles.detailsVal}>{selectedDO.driver || '-'}</Text>
+                    <Text style={styles.detailsVal} numberOfLines={1}>{selectedDO.driver || '-'}</Text>
                   </View>
-                  <View style={{ alignItems: 'flex-end' }}>
+                  <View style={{ alignItems: 'flex-end', flexShrink: 1 }}>
                     <Text style={styles.detailsLabel}>PLAT MOBIL</Text>
-                    <Text style={styles.detailsVal}>{selectedDO.vehicle || '-'}</Text>
+                    <Text style={styles.detailsVal} numberOfLines={1}>{selectedDO.vehicle || '-'}</Text>
                   </View>
                 </View>
 
@@ -1424,15 +1554,15 @@ export const DeliveryScreen: React.FC = () => {
                   <>
                     <View style={styles.divider} />
                     <View style={styles.rowBetween}>
-                      <View>
+                      <View style={{ flexShrink: 1 }}>
                         <Text style={styles.detailsLabel}>PENERIMA</Text>
-                        <Text style={styles.detailsVal}>{selectedDO.receivedBy}</Text>
+                        <Text style={styles.detailsVal} numberOfLines={1}>{selectedDO.receivedBy}</Text>
                       </View>
                       {selectedDO.receivedDate && (
-                        <View style={{ alignItems: 'flex-end' }}>
+                        <View style={{ alignItems: 'flex-end', flexShrink: 1 }}>
                           <Text style={styles.detailsLabel}>TGL DITERIMA</Text>
-                          <Text style={styles.detailsVal}>
-                            {new Date(selectedDO.receivedDate).toLocaleDateString('id-ID', { timeZone: 'Asia/Makassar', day: '2-digit', month: 'short', year: 'numeric' })}
+                          <Text style={styles.detailsVal} numberOfLines={1}>
+                            {formatDateLong(selectedDO.receivedDate)}
                           </Text>
                         </View>
                       )}
@@ -1450,7 +1580,7 @@ export const DeliveryScreen: React.FC = () => {
                     <>
                       <View style={styles.divider} />
                       <Text style={styles.detailsLabel}>CATATAN</Text>
-                      <Text style={[styles.detailsVal, { fontStyle: 'italic' }]}>"{cleanNotes}"</Text>
+                      <Text style={[styles.detailsVal, { fontStyle: 'italic' }]} numberOfLines={4}>"{cleanNotes}"</Text>
                     </>
                   );
                 })()}
@@ -1464,10 +1594,10 @@ export const DeliveryScreen: React.FC = () => {
                     {index > 0 && <View style={styles.divider} />}
                     <View style={styles.rowBetween}>
                       <View style={{ flex: 1 }}>
-                        <Text style={styles.itemName}>{item.product.name}</Text>
-                        <Text style={styles.itemCode}>{item.product.code}</Text>
+                        <Text style={styles.itemName} numberOfLines={2}>{item.product.name}</Text>
+                        <Text style={styles.itemCode} numberOfLines={1}>{item.product.code}</Text>
                       </View>
-                      <Text style={styles.itemQty}>{item.quantity} {item.unit?.name}</Text>
+                      <Text style={styles.itemQty} numberOfLines={1}>{item.quantity} {item.unit?.name}</Text>
                     </View>
                   </View>
                 ))}
@@ -1484,24 +1614,44 @@ export const DeliveryScreen: React.FC = () => {
                 return (
                   <>
                     <View style={[styles.rowBetween, { marginTop: Spacing.md, marginBottom: Spacing.xs }]}>
-                      <Text style={styles.modalSectionTitle}>Foto Bukti Pengiriman</Text>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: Colors.success + '15', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 12 }}>
-                        <Ionicons name="checkmark-circle" size={14} color={Colors.success} />
-                        <Text style={{ fontSize: 11, fontWeight: 'bold', color: Colors.success }}>Terverifikasi</Text>
-                      </View>
+                      <Text style={[styles.modalSectionTitle, { flexShrink: 1 }]} numberOfLines={1}>Foto Bukti Pengiriman</Text>
+                      {/* UI fix 9 Des 2026: badge "Terverifikasi" HANYA tampil
+                          kalau fotonya berhasil dimuat — kalau bukti saja
+                          tidak terlihat, klaim terverifikasi menyesatkan. */}
+                      {!proofImageFailed && (
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: Colors.success + '15', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 12 }}>
+                          <Ionicons name="checkmark-circle" size={14} color={Colors.success} />
+                          <Text style={{ fontSize: 11, fontWeight: 'bold', color: Colors.success }}>Terverifikasi</Text>
+                        </View>
+                      )}
                     </View>
                     <GlassCard padding={12} style={styles.detailsCard}>
-                      <TouchableOpacity
-                        activeOpacity={0.85}
-                        onPress={() => { setZoomImageUrl(resolvedProof); setShowZoomModal(true); }}
-                        style={{ borderRadius: BorderRadius.md, overflow: 'hidden', height: 190, backgroundColor: '#000', position: 'relative' }}
-                      >
-                        <Image source={{ uri: resolvedProof }} style={{ width: '100%', height: '100%' }} resizeMode="cover" />
-                        <View style={{ position: 'absolute', bottom: 8, right: 8, backgroundColor: 'rgba(0,0,0,0.7)', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12, flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                          <Ionicons name="scan-outline" size={14} color="#FFFFFF" />
-                          <Text style={{ color: '#FFFFFF', fontSize: 11, fontWeight: 'bold' }}>Ketuk untuk Perbesar</Text>
+                      {proofImageFailed ? (
+                        <View style={{ borderRadius: BorderRadius.md, height: 190, backgroundColor: Colors.glass, alignItems: 'center', justifyContent: 'center', gap: 8 }}>
+                          <Ionicons name="image-outline" size={40} color={Colors.textTertiary} />
+                          <Text style={{ fontSize: FontSize.sm, color: Colors.textSecondary, fontWeight: FontWeight.medium }}>Foto tidak bisa dimuat</Text>
+                          <Text style={{ fontSize: FontSize.xs, color: Colors.textTertiary }}>Periksa koneksi internet, lalu buka lagi detail ini.</Text>
                         </View>
-                      </TouchableOpacity>
+                      ) : (
+                        <TouchableOpacity
+                          activeOpacity={0.85}
+                          onPress={() => { setZoomImageUrl(resolvedProof); setShowZoomModal(true); }}
+                          style={{ borderRadius: BorderRadius.md, overflow: 'hidden', height: 190, backgroundColor: '#000', position: 'relative' }}
+                          accessibilityRole="button"
+                          accessibilityLabel="Perbesar foto bukti pengiriman"
+                        >
+                          <Image
+                            source={{ uri: resolvedProof }}
+                            style={{ width: '100%', height: '100%' }}
+                            resizeMode="cover"
+                            onError={() => setProofImageFailed(true)}
+                          />
+                          <View style={{ position: 'absolute', bottom: 8, right: 8, backgroundColor: 'rgba(0,0,0,0.7)', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12, flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                            <Ionicons name="scan-outline" size={14} color="#FFFFFF" />
+                            <Text style={{ color: '#FFFFFF', fontSize: 11, fontWeight: 'bold' }}>Ketuk untuk Perbesar</Text>
+                          </View>
+                        </TouchableOpacity>
+                      )}
                     </GlassCard>
                   </>
                 );
@@ -1555,6 +1705,12 @@ export const DeliveryScreen: React.FC = () => {
       {/* ─── UPDATE STATUS MODAL ─── */}
       <Modal visible={showStatusModal} transparent animationType="fade" onRequestClose={() => setShowStatusModal(false)}>
         <View style={styles.statusOverlay}>
+          {/* UI fix 9 Des 2026 (kat. B): KeyboardAvoidingView — keyboard
+              tidak lagi menutupi input penerima & tombol Simpan. */}
+          <KeyboardAvoidingView
+            style={{ flex: 1, width: '100%', justifyContent: 'center', alignItems: 'center' }}
+            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          >
           <GlassCard padding={24} intensity={70} style={styles.statusModalCard}>
             {/* WS-4 (27 Nov 2026): isi dibungkus ScrollView — saat status
                 DELIVERED konten membesar (input penerima + foto bukti) dan
@@ -1587,6 +1743,7 @@ export const DeliveryScreen: React.FC = () => {
                     placeholderTextColor={Colors.textTertiary}
                     value={receivedBy}
                     onChangeText={setReceivedBy}
+                    returnKeyType="done"
                   />
                 </View>
 
@@ -1606,6 +1763,7 @@ export const DeliveryScreen: React.FC = () => {
             </View>
             </ScrollView>
           </GlassCard>
+          </KeyboardAvoidingView>
         </View>
       </Modal>
 
@@ -1616,35 +1774,62 @@ export const DeliveryScreen: React.FC = () => {
         animationType="fade"
         onRequestClose={() => setShowZoomModal(false)}
       >
-        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.95)', justifyContent: 'center' }}>
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 20, paddingTop: 40, paddingBottom: 10 }}>
-            <Text style={{ fontSize: FontSize.md, fontWeight: FontWeight.bold, color: '#FFFFFF' }}>
+        {/* UI fix 9 Des 2026: SafeAreaView supaya judul & tombol tutup tidak
+            tertutup notch/status bar. */}
+        <SafeAreaView style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.95)' }}>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 20, paddingTop: 8, paddingBottom: 10 }}>
+            <Text style={{ fontSize: FontSize.md, fontWeight: FontWeight.bold, color: '#FFFFFF' }} numberOfLines={1}>
               Foto Bukti Kiriman
             </Text>
-            <TouchableOpacity onPress={() => setShowZoomModal(false)} style={{ padding: 8, backgroundColor: 'rgba(255,255,255,0.2)', borderRadius: 20 }}>
+            <TouchableOpacity
+              onPress={() => setShowZoomModal(false)}
+              style={{ padding: 8, backgroundColor: 'rgba(255,255,255,0.2)', borderRadius: 20 }}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessibilityRole="button"
+              accessibilityLabel="Tutup foto"
+            >
               <Ionicons name="close" size={24} color="#FFFFFF" />
             </TouchableOpacity>
           </View>
           {zoomImageUrl ? (
-            <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', padding: 10 }}>
-              <Image source={{ uri: zoomImageUrl }} style={{ width: '100%', height: '100%' }} resizeMode="contain" />
-            </View>
+            proofImageFailed ? (
+              <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', gap: 8, padding: 10 }}>
+                <Ionicons name="image-outline" size={48} color="#888888" />
+                <Text style={{ color: '#FFFFFF', fontSize: FontSize.sm }}>Foto tidak bisa dimuat</Text>
+              </View>
+            ) : (
+              <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', padding: 10 }}>
+                <Image source={{ uri: zoomImageUrl }} style={{ width: '100%', height: '100%' }} resizeMode="contain" onError={() => setProofImageFailed(true)} />
+              </View>
+            )
           ) : null}
-        </View>
+        </SafeAreaView>
       </Modal>
 
       {/* ─── CREATE DO MODAL ─── */}
       <Modal visible={showCreateModal} animationType="slide" onRequestClose={() => setShowCreateModal(false)}>
         <SafeAreaView style={styles.modalContainer}>
           <View style={styles.modalHeader}>
-            <TouchableOpacity onPress={() => setShowCreateModal(false)} style={styles.backBtn}>
+            <TouchableOpacity
+              onPress={() => setShowCreateModal(false)}
+              style={styles.backBtn}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessibilityRole="button"
+              accessibilityLabel="Tutup formulir Surat Jalan"
+            >
               <Ionicons name="arrow-back" size={24} color={Colors.textPrimary} />
             </TouchableOpacity>
-            <Text style={styles.modalHeaderTitle}>Buat Surat Jalan Baru</Text>
+            <Text style={styles.modalHeaderTitle} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85}>Buat Surat Jalan Baru</Text>
             <View style={{ width: 24 }} />
           </View>
 
-          <ScrollView style={styles.modalScroll} contentContainerStyle={styles.modalContent}>
+          {/* UI fix 9 Des 2026 (kat. B): KeyboardAvoidingView — keyboard
+              tidak lagi menutupi input bawah & tombol Simpan. */}
+          <KeyboardAvoidingView
+            style={{ flex: 1 }}
+            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          >
+          <ScrollView style={styles.modalScroll} contentContainerStyle={styles.modalContent} keyboardShouldPersistTaps="handled">
             <GlassCard padding={16} style={styles.createCard}>
               <Text style={styles.formGroupTitle}>Informasi Dokumen</Text>
 
@@ -1658,6 +1843,7 @@ export const DeliveryScreen: React.FC = () => {
                   value={customerSearch}
                   onChangeText={setCustomerSearch}
                   editable={!selectedSaleId}
+                  returnKeyType="search"
                 />
                 {selectedSaleId ? (
                   <Text style={{ fontSize: 11, color: Colors.warning, marginBottom: Spacing.sm }}>
@@ -1702,10 +1888,14 @@ export const DeliveryScreen: React.FC = () => {
                     onSubmitEditing={() => searchSales()}
                     autoCapitalize="characters"
                     autoCorrect={false}
+                    returnKeyType="search"
                   />
                   <TouchableOpacity
                     style={{ backgroundColor: Colors.primaryStart, paddingHorizontal: 14, borderRadius: 8, justifyContent: 'center' }}
                     onPress={() => searchSales()}
+                    hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                    accessibilityRole="button"
+                    accessibilityLabel="Cari transaksi"
                   >
                     {isLoadingSales
                       ? <ActivityIndicator size="small" color="#FFF" />
@@ -1749,8 +1939,8 @@ export const DeliveryScreen: React.FC = () => {
                           <Text style={[styles.pickerOptionText, selectedSaleId === sale.id && styles.pickerOptionTextActive]}>
                             #{sale.invoiceNumber} • {(sale as any).customer?.name || ''}
                           </Text>
-                          <Text style={{ fontSize: 10, color: Colors.textTertiary }}>
-                            {sale.createdAt ? new Date(sale.createdAt).toLocaleDateString('id-ID') : ''} • Rp {Number(sale.grandTotal || 0).toLocaleString('id-ID')} • {sale.status}
+                          <Text style={{ fontSize: 10, color: Colors.textTertiary }} numberOfLines={1}>
+                            {sale.createdAt ? formatDate(sale.createdAt) : ''} • Rp {Number(sale.grandTotal || 0).toLocaleString('id-ID')} • {sale.status}
                           </Text>
                         </TouchableOpacity>
                       )}
@@ -1784,6 +1974,7 @@ export const DeliveryScreen: React.FC = () => {
                   onChangeText={(text) => handleDriverTextChange(text, false)}
                   placeholder="Ketik nama sopir..."
                   placeholderTextColor={Colors.textTertiary}
+                  returnKeyType="next"
                 />
                 {fleetList.length > 0 && driverSearchQuery.length > 0 && (() => {
                   const uniqueDrivers = Array.from(new Set(fleetList.map((f: any) => f.driverName).filter(Boolean)));
@@ -1861,6 +2052,7 @@ export const DeliveryScreen: React.FC = () => {
                   placeholder={createVehicleLocked ? 'Plat terisi otomatis dari sopir' : 'Contoh: DD 1234 AB'}
                   placeholderTextColor={Colors.textTertiary}
                   editable={!createVehicleLocked}
+                  returnKeyType="next"
                 />
               </View>
 
@@ -1873,6 +2065,7 @@ export const DeliveryScreen: React.FC = () => {
                   placeholder="Catatan alamat / barang pecah belah dsb."
                   placeholderTextColor={Colors.textTertiary}
                   multiline
+                  returnKeyType="done"
                 />
               </View>
 
@@ -1904,6 +2097,7 @@ export const DeliveryScreen: React.FC = () => {
                     onChangeText={(text) => {
                       setSearchProductQuery(text);
                     }}
+                    returnKeyType="search"
                   />
                   {searchProductQuery.length > 0 && (
                     <TouchableOpacity
@@ -1913,6 +2107,9 @@ export const DeliveryScreen: React.FC = () => {
                         setProducts([]);
                       }}
                       style={{ position: 'absolute', right: 12 }}
+                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                      accessibilityRole="button"
+                      accessibilityLabel="Hapus pencarian produk"
                     >
                       <Ionicons name="close-circle" size={20} color={Colors.textTertiary} />
                     </TouchableOpacity>
@@ -1999,6 +2196,7 @@ export const DeliveryScreen: React.FC = () => {
                     value={quantity}
                     onChangeText={setQuantity}
                     keyboardType="numeric"
+                    returnKeyType="done"
                   />
                 </View>
                 <GradientButton
@@ -2026,9 +2224,12 @@ export const DeliveryScreen: React.FC = () => {
                         <Text style={styles.itemCode}>{item.productCode} • {item.unitName}</Text>
                       </View>
                       <View style={{ flexDirection: 'row', alignItems: 'center', gap: Spacing.md }}>
-                        <Text style={styles.itemQty}>{item.quantity} {item.unitName}</Text>
+                        <Text style={styles.itemQty} numberOfLines={1}>{item.quantity} {item.unitName}</Text>
                         <TouchableOpacity
                           onPress={() => setDoItems(doItems.filter((_, i) => i !== index))}
+                          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Hapus ${item.productName} dari Surat Jalan`}
                         >
                           <Ionicons name="trash-outline" size={18} color={Colors.error} />
                         </TouchableOpacity>
@@ -2045,6 +2246,7 @@ export const DeliveryScreen: React.FC = () => {
               <GradientButton title="Batal" onPress={resetCreateModal} variant="outline" fullWidth />
             </View>
           </ScrollView>
+          </KeyboardAvoidingView>
         </SafeAreaView>
       </Modal>
 
@@ -2052,19 +2254,31 @@ export const DeliveryScreen: React.FC = () => {
       <Modal visible={showEditModal} animationType="slide" onRequestClose={() => setShowEditModal(false)}>
         <SafeAreaView style={styles.modalContainer}>
           <View style={styles.modalHeader}>
-            <TouchableOpacity onPress={() => setShowEditModal(false)} style={styles.backBtn}>
+            <TouchableOpacity
+              onPress={() => setShowEditModal(false)}
+              style={styles.backBtn}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessibilityRole="button"
+              accessibilityLabel="Tutup formulir edit Surat Jalan"
+            >
               <Ionicons name="arrow-back" size={24} color={Colors.textPrimary} />
             </TouchableOpacity>
-            <Text style={styles.modalHeaderTitle}>Edit Surat Jalan</Text>
+            <Text style={styles.modalHeaderTitle} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85}>Edit Surat Jalan</Text>
             <View style={{ width: 24 }} />
           </View>
 
-          <ScrollView style={styles.modalScroll} contentContainerStyle={styles.modalContent}>
+          {/* UI fix 9 Des 2026 (kat. B): KeyboardAvoidingView — keyboard
+              tidak lagi menutupi input bawah & tombol Simpan. */}
+          <KeyboardAvoidingView
+            style={{ flex: 1 }}
+            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          >
+          <ScrollView style={styles.modalScroll} contentContainerStyle={styles.modalContent} keyboardShouldPersistTaps="handled">
             {selectedDO && (
               <GlassCard padding={16} style={styles.createCard}>
                 <View style={styles.rowBetween}>
-                  <Text style={styles.detailsDoNum}>{selectedDO.doNumber}</Text>
-                  <Text style={{ fontSize: 12, color: Colors.textSecondary }}>Pelanggan: {selectedDO.customer?.name ?? '-'}</Text>
+                  <Text style={[styles.detailsDoNum, { flexShrink: 1 }]} numberOfLines={1}>{selectedDO.doNumber}</Text>
+                  <Text style={{ fontSize: 12, color: Colors.textSecondary, flexShrink: 1 }} numberOfLines={1}>Pelanggan: {selectedDO.customer?.name ?? '-'}</Text>
                 </View>
 
                 <View style={styles.divider} />
@@ -2106,6 +2320,7 @@ export const DeliveryScreen: React.FC = () => {
                     onChangeText={(text) => handleDriverTextChange(text, true)}
                     placeholder="Nama sopir pengantar"
                     placeholderTextColor={Colors.textTertiary}
+                    returnKeyType="next"
                   />
                   {fleetList.length > 0 && editDriverSearchQuery.length > 0 && (() => {
                     const uniqueDrivers = Array.from(new Set(fleetList.map((f: any) => f.driverName).filter(Boolean)));
@@ -2183,6 +2398,7 @@ export const DeliveryScreen: React.FC = () => {
                     placeholder={editVehicleLocked ? 'Plat terisi otomatis dari sopir' : 'Contoh: DD 1234 AB'}
                     placeholderTextColor={Colors.textTertiary}
                     editable={!editVehicleLocked}
+                    returnKeyType="next"
                   />
                 </View>
 
@@ -2196,6 +2412,7 @@ export const DeliveryScreen: React.FC = () => {
                       onChangeText={setEditReceivedBy}
                       placeholder="Nama orang yang menerima kiriman"
                       placeholderTextColor={Colors.textTertiary}
+                      returnKeyType="done"
                     />
                   </View>
                 )}
@@ -2210,6 +2427,7 @@ export const DeliveryScreen: React.FC = () => {
                     placeholder="Catatan alamat, kondisi pengiriman, dll."
                     placeholderTextColor={Colors.textTertiary}
                     multiline
+                    returnKeyType="done"
                   />
                 </View>
 
@@ -2242,6 +2460,7 @@ export const DeliveryScreen: React.FC = () => {
               />
             </View>
           </ScrollView>
+          </KeyboardAvoidingView>
         </SafeAreaView>
       </Modal>
     </SafeAreaView>
@@ -2394,6 +2613,17 @@ const styles = StyleSheet.create({
   emptyText: {
     color: Colors.textTertiary,
     fontSize: FontSize.sm,
+  },
+  emptyTitle: {
+    fontSize: FontSize.md,
+    fontWeight: FontWeight.bold,
+    color: Colors.textPrimary,
+    textAlign: 'center',
+  },
+  emptyDesc: {
+    fontSize: FontSize.sm,
+    color: Colors.textSecondary,
+    textAlign: 'center',
   },
   modalContainer: {
     flex: 1,
@@ -2597,7 +2827,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderColor: Colors.border,
     paddingVertical: 12,
-    paddingHorizontal: 16,
+    paddingHorizontal: 12,
   },
   tableHeaderText: {
     fontSize: 11,
@@ -2612,7 +2842,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderColor: Colors.glassBorder,
     paddingVertical: 14,
-    paddingHorizontal: 16,
+    paddingHorizontal: 12,
   },
   tableRowAlt: {
     backgroundColor: '#F9FAFB',

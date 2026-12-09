@@ -2,45 +2,62 @@
  * Utility formatters for currency, date, and number display
  */
 
+// UI-007 (audit UI 9 Des 2026): tanggal memakai zona WITA (Asia/Makassar)
+// supaya tampil sama di HP berzona apa pun, dan tanggal tidak valid
+// mengembalikan '-' (dulu `formatDate` melempar RangeError "Invalid time
+// value" bila API mengembalikan tanggal rusak -> crash layar).
+const WITA_TIME_ZONE = 'Asia/Makassar';
+
+function toValidDate(date: string | Date): Date | null {
+  const d = typeof date === 'string' ? new Date(date) : date;
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
 export const formatCurrency = (amount: number): string => {
-  return new Intl.NumberFormat('id-ID', {
-    style: 'currency',
-    currency: 'IDR',
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 0,
-  }).format(amount);
+  // UI-007: satu sumber format Rupiah — sama dengan yang selama ini
+  // ditampilkan layar ("Rp 1.250.000", dengan spasi). Nilai bukan-angka
+  // tidak lagi tampil "Rp NaN".
+  if (!Number.isFinite(amount)) return 'Rp 0';
+  return `Rp ${amount.toLocaleString('id-ID')}`;
 };
 
 export const formatNumber = (num: number): string => {
+  if (!Number.isFinite(num)) return '0';
   return new Intl.NumberFormat('id-ID').format(num);
 };
 
 export const formatDate = (date: string | Date): string => {
-  const d = typeof date === 'string' ? new Date(date) : date;
+  const d = toValidDate(date);
+  if (!d) return '-';
   return new Intl.DateTimeFormat('id-ID', {
     day: '2-digit',
     month: 'short',
     year: 'numeric',
+    timeZone: WITA_TIME_ZONE,
   }).format(d);
 };
 
 export const formatDateTime = (date: string | Date): string => {
-  const d = typeof date === 'string' ? new Date(date) : date;
+  const d = toValidDate(date);
+  if (!d) return '-';
   return new Intl.DateTimeFormat('id-ID', {
     day: '2-digit',
     month: 'short',
     year: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
+    timeZone: WITA_TIME_ZONE,
   }).format(d);
 };
 
 export const formatShortDate = (date: string | Date): string => {
-  const d = typeof date === 'string' ? new Date(date) : date;
+  const d = toValidDate(date);
+  if (!d) return '-';
   return new Intl.DateTimeFormat('id-ID', {
     day: '2-digit',
     month: '2-digit',
     year: '2-digit',
+    timeZone: WITA_TIME_ZONE,
   }).format(d);
 };
 
