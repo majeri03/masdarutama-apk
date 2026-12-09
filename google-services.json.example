@@ -1,0 +1,30 @@
+{
+  "_comment": "CONTOH SAJA - nilai palsu. Jangan dipakai untuk build. File asli diunduh dari Firebase Console (lihat README, bagian google-services.json) dan TIDAK BOLEH di-commit.",
+  "project_info": {
+    "project_number": "000000000000",
+    "project_id": "tb-masdar-utama-CONTOH",
+    "storage_bucket": "tb-masdar-utama-CONTOH.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:000000000000:android:0000000000000000000000",
+        "android_client_info": {
+          "package_name": "com.tbmasdarutama.mobile"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "CONTOH_API_KEY_JANGAN_PAKAI_YANG_ASLI_DI_SINI"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

@@ -31,7 +31,7 @@ import { Colors, Spacing, FontSize, FontWeight, BorderRadius, Shadow } from '../
 import { GlassCard } from '../components/ui';
 import api from '../services/api';
 import { AppToast } from '../utils/toast';
-import { escapeHtml } from '../utils/invoicePdf';
+import { buildMapHtml } from '../utils/fleetMapHtml';
 import { useAuthStore } from '../stores/auth.store';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
@@ -116,144 +116,6 @@ const VEHICLE_TYPE_ICONS: Record<string, string> = {
   OTHER: 'car-outline',
 };
 
-const buildMapHtml = (vehicles: FleetVehicle[], centerLat = -5.134, centerLng = 119.412) => {
-  // APK-SEC-04 (audit 7 Des 2026): JANGAN sisipkan data kendaraan mentah
-  // ke <script>. (1) Semua field teks di-escape dulu (nama sopir / plat /
-  // merek / alamat datang dari input manusia dan dirangkai ke innerHTML
-  // popup Leaflet). (2) JSON hasil stringify di-escape `<` menjadi
-  // `\u003c` supaya nilai berisi `</script>` tidak bisa memutus blok
-  // script. Angka (lat/lng) tidak perlu di-escape.
-  const safeVehicles = vehicles.map((v) => ({
-    ...v,
-    plateNumber: escapeHtml(v.plateNumber),
-    vehicleType: escapeHtml(v.vehicleType),
-    brand: v.brand ? escapeHtml(v.brand) : v.brand,
-    driverName: escapeHtml(v.driverName),
-    driverPhone: v.driverPhone ? escapeHtml(v.driverPhone) : v.driverPhone,
-    lastLocation: v.lastLocation
-      ? { ...v.lastLocation, address: v.lastLocation.address ? escapeHtml(v.lastLocation.address) : v.lastLocation.address }
-      : v.lastLocation,
-  }));
-  const vehiclesJson = JSON.stringify(safeVehicles).replace(/</g, '\\u003c');
-  return `
-<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <style>
-    * { margin: 0; padding: 0; box-sizing: border-box; }
-    body { font-family: -apple-system, sans-serif; }
-    #map { width: 100vw; height: 100vh; background: #E8F4FD; }
-    .custom-marker {
-      background: #2563EB;
-      border: 3px solid white;
-      border-radius: 50%;
-      box-shadow: 0 2px 8px rgba(0,0,0,0.3);
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      font-size: 11px;
-      color: white;
-      font-weight: bold;
-    }
-    .marker-active { background: #059669; }
-    .marker-idle { background: #D97706; }
-    .marker-maintenance { background: #2563EB; }
-    .marker-off { background: #6B7280; }
-    .leaflet-popup-content-wrapper {
-      border-radius: 12px;
-      box-shadow: 0 4px 20px rgba(0,0,0,0.15);
-    }
-    .popup-title { font-weight: 700; font-size: 14px; color: #111827; margin-bottom: 4px; }
-    .popup-driver { font-size: 12px; color: #374151; margin-bottom: 2px; }
-    .popup-status { font-size: 11px; color: #6B7280; }
-    .popup-time { font-size: 10px; color: #9CA3AF; margin-top: 4px; }
-  </style>
-</head>
-<body>
-  <div id="map"></div>
-  <script>
-    var map = L.map('map', {
-      center: [${centerLat}, ${centerLng}],
-      zoom: 12,
-      zoomControl: true,
-    });
-
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      attribution: '© OpenStreetMap contributors',
-      maxZoom: 19,
-    }).addTo(map);
-
-    var vehicles = ${vehiclesJson};
-    var markers = {};
-
-    function getStatusColor(status) {
-      var colors = { ACTIVE: '#059669', IDLE: '#D97706', MAINTENANCE: '#2563EB', OFF: '#6B7280' };
-      return colors[status] || '#6B7280';
-    }
-
-    vehicles.forEach(function(v) {
-      if (!v.lastLocation) return;
-      var lat = v.lastLocation.latitude;
-      var lng = v.lastLocation.longitude;
-      var color = getStatusColor(v.status);
-
-      var icon = L.divIcon({
-        className: '',
-        html: '<div style="width:36px;height:36px;background:' + color + ';border:3px solid white;border-radius:50%;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 8px rgba(0,0,0,0.3);"><span style="color:white;font-size:9px;font-weight:bold;text-align:center;line-height:1.1;">' + (v.plateNumber || 'N/A') + '</span></div>',
-        iconSize: [36, 36],
-        iconAnchor: [18, 18],
-        popupAnchor: [0, -20],
-      });
-
-      var popupTime = '';
-      if (v.lastLocation.updatedAt) {
-        var d = new Date(v.lastLocation.updatedAt);
-        popupTime = d.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
-      }
-
-      var popup = '<div style="min-width:160px;padding:4px;">' +
-        '<div class="popup-title">🚗 ' + v.plateNumber + '</div>' +
-        '<div class="popup-driver">👤 ' + v.driverName + '</div>' +
-        '<div class="popup-status">🏷️ ' + v.vehicleType + (v.brand ? ' • ' + v.brand : '') + '</div>' +
-        (v.lastLocation.address ? '<div class="popup-status">📍 ' + v.lastLocation.address + '</div>' : '') +
-        (popupTime ? '<div class="popup-time">⏱️ Update: ' + popupTime + '</div>' : '') +
-        '</div>';
-
-      var marker = L.marker([lat, lng], { icon: icon })
-        .addTo(map)
-        .bindPopup(popup, { maxWidth: 220 });
-
-      markers[v.id] = marker;
-    });
-
-    // Fit map to markers if any
-    var validVehicles = vehicles.filter(function(v) { return v.lastLocation; });
-    if (validVehicles.length > 0) {
-      var bounds = validVehicles.map(function(v) {
-        return [v.lastLocation.latitude, v.lastLocation.longitude];
-      });
-      if (bounds.length === 1) {
-        map.setView(bounds[0], 14);
-      } else {
-        map.fitBounds(bounds, { padding: [30, 30] });
-      }
-    }
-
-    // Listen for updates from React Native
-    window.updateVehicleLocation = function(vehicleId, lat, lng) {
-      if (markers[vehicleId]) {
-        markers[vehicleId].setLatLng([lat, lng]);
-      }
-    };
-  </script>
-</body>
-</html>
-`;
-};
 
 const VehicleFormModal: React.FC<{
   visible: boolean;
@@ -930,8 +792,7 @@ export const FleetTrackingScreen: React.FC = () => {
             style={styles.map}
             javaScriptEnabled
             domStorageEnabled
-            originWhitelist={['*']}
-            mixedContentMode="always"
+            originWhitelist={['https://*']}
             onError={(e) => console.warn('[FleetTracking] WebView error:', e.nativeEvent)}
           />
           {/* Floating vehicle quick-select list */}

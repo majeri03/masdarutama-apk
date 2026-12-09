@@ -225,6 +225,7 @@ const MainTabNavigator = () => {
         component={DashboardScreen}
         options={{
           headerTitle: 'BERANDA',
+          tabBarLabel: 'Beranda',
         }}
       />
       {isAllowed('pos') && (
@@ -233,6 +234,7 @@ const MainTabNavigator = () => {
           component={POSScreen}
           options={{
             headerTitle: 'TERMINAL KASIR (POS)',
+            tabBarLabel: 'Kasir',
             headerLeft: () => <HeaderBackButton />,
           }}
         />
@@ -246,6 +248,7 @@ const MainTabNavigator = () => {
           component={ProductsScreen}
           options={{
             headerTitle: 'DAFTAR PRODUK',
+            tabBarLabel: 'Produk',
           }}
         />
       )}
@@ -259,6 +262,7 @@ const MainTabNavigator = () => {
           component={TransactionHistoryScreen}
           options={{
             headerTitle: 'RIWAYAT TRANSAKSI',
+            tabBarLabel: 'Riwayat',
           }}
         />
       )}
@@ -268,6 +272,7 @@ const MainTabNavigator = () => {
           component={ReportsScreen}
           options={{
             headerTitle: 'LAPORAN KEUANGAN',
+            tabBarLabel: 'Laporan',
           }}
         />
       )}
@@ -277,6 +282,7 @@ const MainTabNavigator = () => {
           component={SettingsScreen}
           options={{
             headerTitle: 'PENGATURAN',
+            tabBarLabel: 'Pengaturan',
           }}
         />
       )}

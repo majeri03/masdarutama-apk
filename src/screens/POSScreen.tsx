@@ -455,13 +455,26 @@ export const POSScreen: React.FC = () => {
             placeholderTextColor={Colors.textTertiary}
             value={searchQuery}
             onChangeText={handleSearch}
+            accessible
+            accessibilityLabel="Cari barcode atau nama produk"
           />
-          <TouchableOpacity onPress={openScanner}>
+          <TouchableOpacity
+            onPress={openScanner}
+            accessible
+            accessibilityRole="button"
+            accessibilityLabel="Pindai barcode"
+          >
             <Ionicons name="barcode-outline" size={24} color={Colors.primary} />
           </TouchableOpacity>
         </View>
 
-        <TouchableOpacity style={{marginLeft: 12, marginRight: 4}} onPress={() => setShowHeldCartsModal(true)}>
+        <TouchableOpacity
+          style={{marginLeft: 12, marginRight: 4}}
+          onPress={() => setShowHeldCartsModal(true)}
+          accessible
+          accessibilityRole="button"
+          accessibilityLabel={heldCarts.length > 0 ? `Keranjang ditahan, ${heldCarts.length} keranjang` : 'Keranjang ditahan'}
+        >
           <View>
             <Ionicons name="list-outline" size={28} color={Colors.primaryStart} />
             {heldCarts.length > 0 && (

@@ -7,6 +7,11 @@ import { useInvoiceLayoutStore } from '../stores/invoice-layout.store';
 import type { Sale } from '../types';
 import { acquirePrintLock, releasePrintLock } from './printLock';
 import { printerService } from '../services/printer.service';
+// Round 2: definisi escapeHtml pindah ke ./escapeHtml supaya modul ringan
+// (fleetMapHtml) tidak ikut menyeret rantai import invoicePdf.
+// Import lokal (dipakai di file ini) + re-export (pemakai lama).
+import { escapeHtml } from './escapeHtml';
+export { escapeHtml };
 
 const PAYMENT_LABEL: Record<string, string> = {
   CASH: 'Tunai',
@@ -20,8 +25,6 @@ const PAYMENT_LABEL: Record<string, string> = {
 // mentah ke HTML invoice — sama seperti web (src/lib/utils/invoice-printer.ts).
 // APK-SEC-04: diekspor supaya FleetTrackingScreen bisa memakai escape yang
 // sama untuk popup peta (jangan duplikasi fungsi escape di dua tempat).
-export const escapeHtml = (s: unknown): string =>
-  String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' } as Record<string, string>)[c]);
 
 export const getStoreSettings = async () => {
   try {
