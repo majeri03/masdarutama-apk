@@ -1,4 +1,4 @@
-import React, { useRef, useEffect } from 'react';
+import React, { useRef, useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -42,8 +42,14 @@ export const SidebarDrawer: React.FC = () => {
   const slideAnim = useRef(new Animated.Value(-DRAWER_WIDTH)).current;
   const fadeAnim = useRef(new Animated.Value(0)).current;
 
+  // UI-014: dulu `if (!isOpen) return null` langsung melepas komponen,
+  // jadi animasi tutup (200ms) tidak pernah terlihat — drawer hilang
+  // seketika. `shouldRender` menahan Modal sampai animasi tutup selesai.
+  const [shouldRender, setShouldRender] = useState(isOpen);
+
   useEffect(() => {
     if (isOpen) {
+      setShouldRender(true);
       // Animate open
       Animated.parallel([
         Animated.timing(slideAnim, {
@@ -57,21 +63,23 @@ export const SidebarDrawer: React.FC = () => {
           useNativeDriver: true,
         }),
       ]).start();
-    } else {
-      // Animate close
-      Animated.parallel([
-        Animated.timing(slideAnim, {
-          toValue: -DRAWER_WIDTH,
-          duration: 200,
-          useNativeDriver: true,
-        }),
-        Animated.timing(fadeAnim, {
-          toValue: 0,
-          duration: 200,
-          useNativeDriver: true,
-        }),
-      ]).start();
+      return;
     }
+    // Animate close
+    Animated.parallel([
+      Animated.timing(slideAnim, {
+        toValue: -DRAWER_WIDTH,
+        duration: 200,
+        useNativeDriver: true,
+      }),
+      Animated.timing(fadeAnim, {
+        toValue: 0,
+        duration: 200,
+        useNativeDriver: true,
+      }),
+    ]).start();
+    const timer = setTimeout(() => setShouldRender(false), 210);
+    return () => clearTimeout(timer);
   }, [isOpen]);
 
   const allowedPages = useAuthStore((state) => state.allowedPages);
@@ -158,12 +166,12 @@ export const SidebarDrawer: React.FC = () => {
     return false;
   });
 
-  if (!isOpen) return null;
+  if (!shouldRender) return null;
 
   return (
     <Modal
       transparent
-      visible={isOpen}
+      visible={shouldRender}
       onRequestClose={closeSidebar}
       animationType="none"
     >
@@ -390,6 +398,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingVertical: Spacing.md,
+    minHeight: 48,
     borderBottomWidth: 1,
     borderColor: 'rgba(0, 0, 0, 0.03)',
   },
@@ -397,6 +406,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: Spacing.md,
+    flex: 1,
+    flexShrink: 1,
   },
   menuIconBg: {
     width: 32,
@@ -410,6 +421,7 @@ const styles = StyleSheet.create({
     fontSize: FontSize.sm,
     fontWeight: FontWeight.semibold,
     color: Colors.textSecondary,
+    flexShrink: 1,
   },
   footer: {
     padding: Spacing.lg,

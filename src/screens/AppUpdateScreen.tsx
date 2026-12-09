@@ -15,6 +15,7 @@ import { useNavigation } from '@react-navigation/native';
 import { Colors, Spacing, FontSize, FontWeight, BorderRadius } from '../constants/theme';
 import { GlassCard } from '../components/ui';
 import { AppToast } from '../utils/toast';
+import { clampProgressPercent } from '../utils/displayGuards';
 import {
   checkForUpdate,
   downloadApk,
@@ -118,7 +119,7 @@ export const AppUpdateScreen: React.FC = () => {
               Tekan tombol di bawah untuk memeriksa apakah ada versi terbaru yang tersedia.
               Download dan install langsung dari sini.
             </Text>
-            <TouchableOpacity style={styles.checkBtn} onPress={handleCheckUpdate}>
+            <TouchableOpacity style={styles.checkBtn} onPress={handleCheckUpdate} accessibilityRole="button" accessibilityLabel="Cek pembaruan aplikasi">
               <Ionicons name="search-outline" size={18} color="#fff" />
               <Text style={styles.checkBtnText}>Cek Pembaruan</Text>
             </TouchableOpacity>
@@ -141,7 +142,7 @@ export const AppUpdateScreen: React.FC = () => {
             </View>
             <Text style={[styles.idleTitle, { color: Colors.success }]}>Aplikasi Sudah Terbaru!</Text>
             <Text style={styles.idleDesc}>Anda menggunakan versi terbaru dari aplikasi ini.</Text>
-            <TouchableOpacity style={[styles.checkBtn, { backgroundColor: Colors.textTertiary }]} onPress={handleCheckUpdate}>
+            <TouchableOpacity style={[styles.checkBtn, { backgroundColor: Colors.textTertiary }]} onPress={handleCheckUpdate} accessibilityRole="button" accessibilityLabel="Cek ulang pembaruan">
               <Ionicons name="refresh-outline" size={18} color="#fff" />
               <Text style={styles.checkBtnText}>Cek Ulang</Text>
             </TouchableOpacity>
@@ -163,12 +164,12 @@ export const AppUpdateScreen: React.FC = () => {
               <View style={styles.versionRow}>
                 <View style={styles.versionBox}>
                   <Text style={styles.versionLabel}>Versi Saat Ini</Text>
-                  <Text style={styles.versionValue}>v{CURRENT_VERSION}</Text>
+                  <Text style={styles.versionValue} numberOfLines={1}>v{CURRENT_VERSION}</Text>
                 </View>
                 <Ionicons name="arrow-forward" size={20} color={Colors.textTertiary} />
                 <View style={styles.versionBox}>
                   <Text style={styles.versionLabel}>Versi Terbaru</Text>
-                  <Text style={[styles.versionValue, { color: Colors.success }]}>v{manifest.version}</Text>
+                  <Text style={[styles.versionValue, { color: Colors.success }]} numberOfLines={1}>v{manifest.version}</Text>
                 </View>
               </View>
 
@@ -190,6 +191,8 @@ export const AppUpdateScreen: React.FC = () => {
             <TouchableOpacity
               style={[styles.checkBtn, { backgroundColor: Colors.success }]}
               onPress={() => handleDownload(manifest)}
+              accessibilityRole="button"
+              accessibilityLabel="Download dan update sekarang"
             >
               <Ionicons name="download-outline" size={18} color="#fff" />
               <Text style={styles.checkBtnText}>Download & Update Sekarang</Text>
@@ -199,6 +202,8 @@ export const AppUpdateScreen: React.FC = () => {
               <TouchableOpacity
                 style={[styles.checkBtn, { backgroundColor: Colors.textTertiary, marginTop: 8 }]}
                 onPress={() => setState({ status: 'idle' })}
+                accessibilityRole="button"
+                accessibilityLabel="Lewati pembaruan"
               >
                 <Text style={styles.checkBtnText}>Lewati</Text>
               </TouchableOpacity>
@@ -209,7 +214,9 @@ export const AppUpdateScreen: React.FC = () => {
 
       case 'downloading': {
         const { progress } = state;
-        const pct = Math.round(progress.fraction * 100);
+        // UI-136 (kat. D): persen dijepit 0–100 oleh clampProgressPercent
+        // (lihat src/utils/displayGuards.ts + testnya).
+        const pct = clampProgressPercent(progress.fraction);
         return (
           <View style={styles.centeredBox}>
             <View style={[styles.iconCircle, { backgroundColor: Colors.primaryStart + '18' }]}>
@@ -247,6 +254,8 @@ export const AppUpdateScreen: React.FC = () => {
             <TouchableOpacity
               style={[styles.checkBtn, { backgroundColor: Colors.success }]}
               onPress={() => handleInstall(apkPath)}
+              accessibilityRole="button"
+              accessibilityLabel="Install sekarang"
             >
               <Ionicons name="arrow-down-circle-outline" size={18} color="#fff" />
               <Text style={styles.checkBtnText}>Install Sekarang</Text>
@@ -255,6 +264,8 @@ export const AppUpdateScreen: React.FC = () => {
               <TouchableOpacity
                 style={[styles.checkBtn, { backgroundColor: Colors.textTertiary, marginTop: 8 }]}
                 onPress={() => setState({ status: 'idle' })}
+                accessibilityRole="button"
+                accessibilityLabel="Install nanti"
               >
                 <Text style={styles.checkBtnText}>Install Nanti</Text>
               </TouchableOpacity>
@@ -271,7 +282,7 @@ export const AppUpdateScreen: React.FC = () => {
             </View>
             <Text style={[styles.idleTitle, { color: Colors.error }]}>Gagal Memperbarui</Text>
             <Text style={styles.idleDesc}>{state.message}</Text>
-            <TouchableOpacity style={styles.checkBtn} onPress={handleCheckUpdate}>
+            <TouchableOpacity style={styles.checkBtn} onPress={handleCheckUpdate} accessibilityRole="button" accessibilityLabel="Coba lagi cek pembaruan">
               <Ionicons name="refresh-outline" size={18} color="#fff" />
               <Text style={styles.checkBtnText}>Coba Lagi</Text>
             </TouchableOpacity>
@@ -290,7 +301,13 @@ export const AppUpdateScreen: React.FC = () => {
         {isMandatoryPending ? (
           <View style={{ width: 32 }} />
         ) : (
-          <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backBtn}>
+          <TouchableOpacity
+            onPress={() => navigation.goBack()}
+            style={styles.backBtn}
+            hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+            accessibilityRole="button"
+            accessibilityLabel="Kembali"
+          >
             <Ionicons name="arrow-back" size={24} color={Colors.textPrimary} />
           </TouchableOpacity>
         )}
@@ -352,7 +369,7 @@ const styles = StyleSheet.create({
     borderColor: Colors.border,
     paddingHorizontal: Spacing.lg,
   },
-  backBtn: { padding: 4 },
+  backBtn: { padding: 12 },
   headerTitle: {
     fontSize: FontSize.md,
     fontWeight: FontWeight.bold,
@@ -465,6 +482,7 @@ const styles = StyleSheet.create({
   versionBox: {
     alignItems: 'center',
     gap: 4,
+    flexShrink: 1,
   },
   versionLabel: {
     fontSize: 11,

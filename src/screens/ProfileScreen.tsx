@@ -24,6 +24,8 @@ import {
   ActivityIndicator,
   TextInput,
   Image,
+  KeyboardAvoidingView,
+  Platform,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -50,6 +52,13 @@ export const ProfileScreen: React.FC = () => {
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [changingPassword, setChangingPassword] = useState(false);
+  // UI-126 (kat. B): keyboard dulu menutupi tombol Simpan Password.
+  // UI-127 (kat. C): tidak ada tombol lihat password (Login sudah punya).
+  const [showCurrentPassword, setShowCurrentPassword] = useState(false);
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  // UI-128 (kat. E): avatar dari URL bisa rusak (404) — tampil kotak kosong.
+  const [avatarBroken, setAvatarBroken] = useState(false);
 
   const handleUploadAvatar = async () => {
     setUploadingAvatar(true);
@@ -142,7 +151,13 @@ export const ProfileScreen: React.FC = () => {
   return (
     <SafeAreaView style={styles.container} edges={['top']}>
       <View style={styles.header}>
-        <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backBtn}>
+        <TouchableOpacity
+          onPress={() => navigation.goBack()}
+          style={styles.backBtn}
+          hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+          accessibilityRole="button"
+          accessibilityLabel="Kembali"
+        >
           <Ionicons name="arrow-back-outline" size={24} color={Colors.textPrimary} />
         </TouchableOpacity>
         <View style={{ flex: 1 }}>
@@ -151,21 +166,34 @@ export const ProfileScreen: React.FC = () => {
         </View>
       </View>
 
-      <ScrollView style={styles.scroll} contentContainerStyle={styles.content}>
+      {/* UI-126 (kat. B): keyboard tidak lagi menutupi tombol Simpan. */}
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+      <ScrollView
+        style={styles.scroll}
+        contentContainerStyle={styles.content}
+        keyboardShouldPersistTaps="handled"
+      >
         {/* FOTO PROFIL */}
         <View style={styles.section}>
           <GlassCard padding={20}>
             <View style={styles.profileHeader}>
-              {user?.avatarUrl ? (
-                <Image source={{ uri: user.avatarUrl }} style={styles.avatarImage} />
+              {user?.avatarUrl && !avatarBroken ? (
+                <Image
+                  source={{ uri: user.avatarUrl }}
+                  style={styles.avatarImage}
+                  onError={() => setAvatarBroken(true)}
+                />
               ) : (
                 <View style={styles.avatar}>
                   <Text style={styles.avatarText}>{user?.name?.charAt(0) || 'U'}</Text>
                 </View>
               )}
               <View style={styles.profileInfo}>
-                <Text style={styles.profileName}>{user?.name || '—'}</Text>
-                <Text style={styles.profileEmail}>{user?.email || '—'}</Text>
+                <Text style={styles.profileName} numberOfLines={1}>{user?.name || '—'}</Text>
+                <Text style={styles.profileEmail} numberOfLines={1}>{user?.email || '—'}</Text>
                 <View style={styles.roleBadge}>
                   <Text style={styles.roleText}>{user?.role || 'KASIR'}</Text>
                 </View>
@@ -177,6 +205,8 @@ export const ProfileScreen: React.FC = () => {
                 style={styles.avatarButton}
                 onPress={handleUploadAvatar}
                 disabled={uploadingAvatar || deletingAvatar}
+                accessibilityRole="button"
+                accessibilityLabel={user?.avatarUrl ? 'Ganti foto profil' : 'Upload foto profil'}
               >
                 {uploadingAvatar ? (
                   <ActivityIndicator size="small" color={Colors.primaryStart} />
@@ -192,6 +222,8 @@ export const ProfileScreen: React.FC = () => {
                   style={[styles.avatarButton, styles.avatarButtonDanger]}
                   onPress={handleDeleteAvatar}
                   disabled={uploadingAvatar || deletingAvatar}
+                  accessibilityRole="button"
+                  accessibilityLabel="Hapus foto profil"
                 >
                   {deletingAvatar ? (
                     <ActivityIndicator size="small" color={Colors.error} />
@@ -221,38 +253,83 @@ export const ProfileScreen: React.FC = () => {
 
             <View style={styles.inputGroup}>
               <Text style={styles.inputLabel}>Password Saat Ini</Text>
-              <TextInput
-                style={styles.textInput}
-                placeholder="Masukkan password lama"
-                placeholderTextColor={Colors.textTertiary}
-                secureTextEntry
-                value={currentPassword}
-                onChangeText={setCurrentPassword}
-              />
+              <View style={styles.passwordRow}>
+                <TextInput
+                  style={[styles.textInput, styles.passwordInput]}
+                  placeholder="Masukkan password lama"
+                  placeholderTextColor={Colors.textTertiary}
+                  secureTextEntry={!showCurrentPassword}
+                  value={currentPassword}
+                  onChangeText={setCurrentPassword}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  returnKeyType="next"
+                  accessibilityLabel="Password saat ini"
+                />
+                <TouchableOpacity
+                  style={styles.eyeBtn}
+                  onPress={() => setShowCurrentPassword((v) => !v)}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  accessibilityRole="button"
+                  accessibilityLabel={showCurrentPassword ? 'Sembunyikan password saat ini' : 'Lihat password saat ini'}
+                >
+                  <Ionicons name={showCurrentPassword ? 'eye-off-outline' : 'eye-outline'} size={20} color={Colors.textTertiary} />
+                </TouchableOpacity>
+              </View>
             </View>
 
             <View style={styles.inputGroup}>
               <Text style={styles.inputLabel}>Password Baru</Text>
-              <TextInput
-                style={styles.textInput}
-                placeholder="Minimal 8 karakter"
-                placeholderTextColor={Colors.textTertiary}
-                secureTextEntry
-                value={newPassword}
-                onChangeText={setNewPassword}
-              />
+              <View style={styles.passwordRow}>
+                <TextInput
+                  style={[styles.textInput, styles.passwordInput]}
+                  placeholder="Minimal 8 karakter"
+                  placeholderTextColor={Colors.textTertiary}
+                  secureTextEntry={!showNewPassword}
+                  value={newPassword}
+                  onChangeText={setNewPassword}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  returnKeyType="next"
+                  accessibilityLabel="Password baru"
+                />
+                <TouchableOpacity
+                  style={styles.eyeBtn}
+                  onPress={() => setShowNewPassword((v) => !v)}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  accessibilityRole="button"
+                  accessibilityLabel={showNewPassword ? 'Sembunyikan password baru' : 'Lihat password baru'}
+                >
+                  <Ionicons name={showNewPassword ? 'eye-off-outline' : 'eye-outline'} size={20} color={Colors.textTertiary} />
+                </TouchableOpacity>
+              </View>
             </View>
 
             <View style={styles.inputGroup}>
               <Text style={styles.inputLabel}>Konfirmasi Password Baru</Text>
-              <TextInput
-                style={styles.textInput}
-                placeholder="Ulangi password baru"
-                placeholderTextColor={Colors.textTertiary}
-                secureTextEntry
-                value={confirmPassword}
-                onChangeText={setConfirmPassword}
-              />
+              <View style={styles.passwordRow}>
+                <TextInput
+                  style={[styles.textInput, styles.passwordInput]}
+                  placeholder="Ulangi password baru"
+                  placeholderTextColor={Colors.textTertiary}
+                  secureTextEntry={!showConfirmPassword}
+                  value={confirmPassword}
+                  onChangeText={setConfirmPassword}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  returnKeyType="done"
+                  accessibilityLabel="Konfirmasi password baru"
+                />
+                <TouchableOpacity
+                  style={styles.eyeBtn}
+                  onPress={() => setShowConfirmPassword((v) => !v)}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  accessibilityRole="button"
+                  accessibilityLabel={showConfirmPassword ? 'Sembunyikan konfirmasi password' : 'Lihat konfirmasi password'}
+                >
+                  <Ionicons name={showConfirmPassword ? 'eye-off-outline' : 'eye-outline'} size={20} color={Colors.textTertiary} />
+                </TouchableOpacity>
+              </View>
             </View>
             {confirmPassword !== '' && newPassword !== confirmPassword ? (
               <Text style={styles.mismatchText}>Password tidak cocok</Text>
@@ -274,6 +351,7 @@ export const ProfileScreen: React.FC = () => {
           Untuk mengubah nama atau email, hubungi admin toko.
         </Text>
       </ScrollView>
+      </KeyboardAvoidingView>
     </SafeAreaView>
   );
 };
@@ -292,7 +370,27 @@ const styles = StyleSheet.create({
     paddingVertical: Spacing.md,
   },
   backBtn: {
-    padding: 4,
+    padding: 12,
+  },
+  // UI-127 (kat. C): tombol mata di dalam field password.
+  passwordRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: Colors.surface,
+    borderWidth: 1.5,
+    borderColor: Colors.border,
+    borderRadius: BorderRadius.md,
+    height: 48,
+    paddingRight: Spacing.sm,
+  },
+  passwordInput: {
+    flex: 1,
+    backgroundColor: 'transparent',
+    borderWidth: 0,
+    height: 46,
+  },
+  eyeBtn: {
+    padding: 8,
   },
   headerTitle: {
     fontSize: FontSize.lg,
@@ -384,6 +482,7 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingHorizontal: Spacing.md,
     paddingVertical: 10,
+    minHeight: 48,
     borderRadius: BorderRadius.md,
     borderWidth: 1,
     borderColor: Colors.primaryStart + '40',

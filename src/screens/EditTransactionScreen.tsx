@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, TextInput, ActivityIndicator, Modal } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity, TextInput, ActivityIndicator, Modal, FlatList, KeyboardAvoidingView, Platform, Alert } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { Colors, FontSize } from '../constants/theme';
@@ -298,7 +298,14 @@ export const EditTransactionScreen = () => {
     <SafeAreaView style={styles.container}>
       {/* Header */}
       <View style={styles.header}>
-        <TouchableOpacity onPress={() => navigation.goBack()} style={{ padding: 4 }}>
+        <TouchableOpacity
+          onPress={() => navigation.goBack()}
+          style={{ padding: 4 }}
+          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+          accessible
+          accessibilityRole="button"
+          accessibilityLabel="Kembali ke riwayat"
+        >
           <Ionicons name="arrow-back" size={24} color={Colors.textPrimary} />
         </TouchableOpacity>
         <View style={{ flex: 1, marginLeft: 12 }}>
@@ -307,12 +314,24 @@ export const EditTransactionScreen = () => {
         </View>
       </View>
 
-      <ScrollView contentContainerStyle={{ padding: 16, gap: 12 }}>
+      {/* UI-007 (kat. B): KeyboardAvoidingView — keyboard tidak lagi
+          menutupi input bawah & tombol Simpan. */}
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+      <ScrollView contentContainerStyle={{ padding: 16, gap: 12 }} keyboardShouldPersistTaps="handled">
         {/* Customer */}
         <View style={styles.card}>
           <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
             <Text style={styles.label}>Customer</Text>
-            <TouchableOpacity onPress={() => setShowCustomerModal(true)}>
+            <TouchableOpacity
+              onPress={() => setShowCustomerModal(true)}
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              accessible
+              accessibilityRole="button"
+              accessibilityLabel="Ubah customer"
+            >
               <Text style={{ color: Colors.primaryStart, fontWeight: 'bold', fontSize: FontSize.sm }}>Ubah</Text>
             </TouchableOpacity>
           </View>
@@ -325,7 +344,14 @@ export const EditTransactionScreen = () => {
         <View style={styles.card}>
           <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
             <Text style={styles.label}>Daftar Barang</Text>
-            <TouchableOpacity onPress={() => setShowProductModal(true)} style={styles.addBtn}>
+            <TouchableOpacity
+              onPress={() => setShowProductModal(true)}
+              style={styles.addBtn}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessible
+              accessibilityRole="button"
+              accessibilityLabel="Tambah barang"
+            >
               <Ionicons name="add" size={16} color="#fff" />
               <Text style={{ color: '#fff', fontSize: FontSize.xs, fontWeight: 'bold' }}>Tambah</Text>
             </TouchableOpacity>
@@ -342,7 +368,29 @@ export const EditTransactionScreen = () => {
                   <Text style={{ fontWeight: 'bold', fontSize: FontSize.sm }}>{item.productName}</Text>
                   <Text style={{ fontSize: FontSize.xs, color: Colors.textTertiary }}>{item.productCode}</Text>
                 </View>
-                <TouchableOpacity onPress={() => setItems(prev => prev.filter((_, i) => i !== idx))} style={{ padding: 4 }}>
+                {/* UI-007 (kat. C): hapus barang tanpa sengaja = data
+                    transaksi hilang — minta konfirmasi dulu. */}
+                <TouchableOpacity
+                  onPress={() =>
+                    Alert.alert(
+                      'Hapus Barang?',
+                      `Hapus "${item.productName}" dari transaksi ini?`,
+                      [
+                        { text: 'Batal', style: 'cancel' },
+                        {
+                          text: 'Hapus',
+                          style: 'destructive',
+                          onPress: () => setItems(prev => prev.filter((_, i) => i !== idx)),
+                        },
+                      ]
+                    )
+                  }
+                  style={{ padding: 4 }}
+                  hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                  accessible
+                  accessibilityRole="button"
+                  accessibilityLabel={`Hapus barang ${item.productName}`}
+                >
                   <Ionicons name="trash-outline" size={18} color={Colors.error} />
                 </TouchableOpacity>
               </View>
@@ -411,6 +459,7 @@ export const EditTransactionScreen = () => {
               { label: 'Tunai', value: 'CASH' },
               { label: 'Piutang', value: 'CREDIT' },
               { label: 'Transfer', value: 'TRANSFER' },
+              { label: 'Debit', value: 'DEBIT_CARD' },
               { label: 'QRIS', value: 'QRIS' },
             ].map(opt => (
               <TouchableOpacity
@@ -469,11 +518,21 @@ export const EditTransactionScreen = () => {
               Rp {grandTotal.toLocaleString('id-ID')}
             </Text>
           </View>
+          {/* UI-007 (kat. E): untuk Piutang, "Kembalian" salah kaprah —
+              yang tersisa adalah utang (Sisa Piutang), bukan kembalian. */}
           {Number(paidAmount) > 0 && (
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 4 }}>
-              <Text style={{ color: Colors.textSecondary }}>Kembalian</Text>
-              <Text style={{ color: Colors.success }}>
-                Rp {Math.max(0, Number(paidAmount) - grandTotal).toLocaleString('id-ID')}
+              <Text style={{ color: Colors.textSecondary }}>
+                {paymentMethod === 'CREDIT' && Number(paidAmount) < grandTotal ? 'Sisa Piutang' : 'Kembalian'}
+              </Text>
+              <Text
+                style={{
+                  color: paymentMethod === 'CREDIT' && Number(paidAmount) < grandTotal ? Colors.error : Colors.success,
+                }}
+              >
+                Rp {paymentMethod === 'CREDIT' && Number(paidAmount) < grandTotal
+                  ? (grandTotal - Number(paidAmount)).toLocaleString('id-ID')
+                  : Math.max(0, Number(paidAmount) - grandTotal).toLocaleString('id-ID')}
               </Text>
             </View>
           )}
@@ -482,19 +541,34 @@ export const EditTransactionScreen = () => {
 
       {/* Tombol Simpan */}
       <View style={{ padding: 16, backgroundColor: Colors.surface, borderTopWidth: 1, borderColor: Colors.border }}>
-        <TouchableOpacity style={styles.saveBtn} onPress={handleSubmit} disabled={submitting}>
+        <TouchableOpacity
+          style={styles.saveBtn}
+          onPress={handleSubmit}
+          disabled={submitting}
+          accessible
+          accessibilityRole="button"
+          accessibilityLabel="Simpan perubahan transaksi"
+          accessibilityState={{ disabled: submitting }}
+        >
           {submitting
             ? <ActivityIndicator color="#fff" />
             : <Text style={{ color: '#fff', fontWeight: 'bold', textAlign: 'center', fontSize: FontSize.md }}>Simpan Perubahan</Text>
           }
         </TouchableOpacity>
       </View>
+      </KeyboardAvoidingView>
 
       {/* Modal Pilih Produk */}
       <Modal visible={showProductModal} animationType="slide" onRequestClose={() => setShowProductModal(false)}>
         <SafeAreaView style={{ flex: 1, backgroundColor: Colors.background }}>
           <View style={styles.modalHeader}>
-            <TouchableOpacity onPress={() => { setShowProductModal(false); setProductSearch(''); }}>
+            <TouchableOpacity
+              onPress={() => { setShowProductModal(false); setProductSearch(''); }}
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              accessible
+              accessibilityRole="button"
+              accessibilityLabel="Tutup pilih produk"
+            >
               <Ionicons name="close" size={24} color={Colors.textPrimary} />
             </TouchableOpacity>
             <Text style={styles.modalTitle}>Pilih Produk</Text>
@@ -508,27 +582,38 @@ export const EditTransactionScreen = () => {
               placeholderTextColor={Colors.textTertiary}
               value={productSearch}
               onChangeText={setProductSearch}
-              autoFocus
+              returnKeyType="search"
+              accessibilityLabel="Cari produk"
             />
           </View>
-          <ScrollView style={{ flex: 1 }} contentContainerStyle={{ flexGrow: 1, paddingBottom: 24 }}>
-            {filteredProducts.map(p => (
+          {/* UI-007 (kat. G): ScrollView+map → FlatList supaya daftar
+              produk panjang tervirtualisasi; autoFocus dihapus supaya
+              keyboard tidak otomatis menutupi daftar saat modal dibuka. */}
+          <FlatList
+            style={{ flex: 1 }}
+            data={filteredProducts}
+            keyExtractor={(p) => p.id}
+            contentContainerStyle={{ paddingBottom: 24 }}
+            keyboardShouldPersistTaps="handled"
+            ListEmptyComponent={
+              <Text style={{ textAlign: 'center', padding: 24, color: Colors.textTertiary }}>Produk tidak ditemukan</Text>
+            }
+            renderItem={({ item: p }) => (
               <TouchableOpacity
-                key={p.id}
                 style={{ padding: 16, borderBottomWidth: 1, borderColor: Colors.border, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}
                 onPress={() => handleAddProduct(p)}
+                accessible
+                accessibilityRole="button"
+                accessibilityLabel={`Tambah ${p.name}, stok ${p.currentStock}`}
               >
-                <View>
-                  <Text style={{ fontWeight: 'bold', color: Colors.textPrimary }}>{p.name}</Text>
+                <View style={{ flex: 1, flexShrink: 1, marginRight: 8 }}>
+                  <Text style={{ fontWeight: 'bold', color: Colors.textPrimary }} numberOfLines={2}>{p.name}</Text>
                   <Text style={{ fontSize: FontSize.xs, color: Colors.textTertiary }}>{p.code} · Stok: {p.currentStock}</Text>
                 </View>
                 <Ionicons name="add-circle" size={24} color={Colors.primaryStart} />
               </TouchableOpacity>
-            ))}
-            {filteredProducts.length === 0 && (
-              <Text style={{ textAlign: 'center', padding: 24, color: Colors.textTertiary }}>Produk tidak ditemukan</Text>
             )}
-          </ScrollView>
+          />
         </SafeAreaView>
       </Modal>
 
@@ -536,7 +621,13 @@ export const EditTransactionScreen = () => {
       <Modal visible={showCustomerModal} animationType="slide" onRequestClose={() => setShowCustomerModal(false)}>
         <SafeAreaView style={{ flex: 1, backgroundColor: Colors.background }}>
           <View style={styles.modalHeader}>
-            <TouchableOpacity onPress={() => { setShowCustomerModal(false); setCustomerSearch(''); }}>
+            <TouchableOpacity
+              onPress={() => { setShowCustomerModal(false); setCustomerSearch(''); }}
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              accessible
+              accessibilityRole="button"
+              accessibilityLabel="Tutup pilih customer"
+            >
               <Ionicons name="close" size={24} color={Colors.textPrimary} />
             </TouchableOpacity>
             <Text style={styles.modalTitle}>Pilih Customer</Text>
@@ -550,27 +641,35 @@ export const EditTransactionScreen = () => {
               placeholderTextColor={Colors.textTertiary}
               value={customerSearch}
               onChangeText={setCustomerSearch}
-              autoFocus
+              returnKeyType="search"
+              accessibilityLabel="Cari customer"
             />
           </View>
-          <ScrollView style={{ flex: 1 }} contentContainerStyle={{ flexGrow: 1, paddingBottom: 24 }}>
-            {filteredCustomers.map(c => (
+          <FlatList
+            style={{ flex: 1 }}
+            data={filteredCustomers}
+            keyExtractor={(c) => c.id}
+            contentContainerStyle={{ paddingBottom: 24 }}
+            keyboardShouldPersistTaps="handled"
+            ListEmptyComponent={
+              <Text style={{ textAlign: 'center', padding: 24, color: Colors.textTertiary }}>Customer tidak ditemukan</Text>
+            }
+            renderItem={({ item: c }) => (
               <TouchableOpacity
-                key={c.id}
                 style={{ padding: 16, borderBottomWidth: 1, borderColor: Colors.border, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}
                 onPress={() => { setSelectedCustomerId(c.id); setShowCustomerModal(false); setCustomerSearch(''); }}
+                accessible
+                accessibilityRole="button"
+                accessibilityLabel={`Pilih customer ${c.name}`}
               >
-                <View>
-                  <Text style={{ fontWeight: 'bold', color: Colors.textPrimary }}>{c.name}</Text>
+                <View style={{ flex: 1, flexShrink: 1, marginRight: 8 }}>
+                  <Text style={{ fontWeight: 'bold', color: Colors.textPrimary }} numberOfLines={2}>{c.name}</Text>
                   <Text style={{ fontSize: FontSize.xs, color: Colors.textTertiary }}>{c.phone || 'No HP kosong'}</Text>
                 </View>
                 {c.id === selectedCustomerId && <Ionicons name="checkmark-circle" size={22} color={Colors.primaryStart} />}
               </TouchableOpacity>
-            ))}
-            {filteredCustomers.length === 0 && (
-              <Text style={{ textAlign: 'center', padding: 24, color: Colors.textTertiary }}>Customer tidak ditemukan</Text>
             )}
-          </ScrollView>
+          />
         </SafeAreaView>
       </Modal>
     </SafeAreaView>

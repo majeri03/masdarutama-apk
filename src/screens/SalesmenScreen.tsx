@@ -38,7 +38,7 @@
  * floor(grandTotal x persen / 100). Fee TIDAK PERNAH dicetak di invoice.
  */
 import React, { useState, useCallback, useMemo } from 'react';
-import { View, Text, StyleSheet, FlatList, TouchableOpacity, TextInput, ActivityIndicator, RefreshControl, Modal, ScrollView, Alert, Switch, type ViewStyle } from 'react-native';
+import { View, Text, StyleSheet, FlatList, TouchableOpacity, TextInput, ActivityIndicator, RefreshControl, Modal, ScrollView, Alert, Switch, KeyboardAvoidingView, Platform, type ViewStyle } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect } from '@react-navigation/native';
@@ -81,6 +81,9 @@ export const SalesmenScreen: React.FC = () => {
   const [salesmen, setSalesmen] = useState<Salesman[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  // UI-007 (kat. D): gagal muat jangan tampil daftar kosong palsu —
+  // tampilkan pesan gagal + tombol "Coba Lagi".
+  const [loadError, setLoadError] = useState(false);
 
   const [showForm, setShowForm] = useState(false);
   const [formData, setFormData] = useState<Partial<Salesman>>({});
@@ -99,6 +102,10 @@ export const SalesmenScreen: React.FC = () => {
   const [feePercentDraft, setFeePercentDraft] = useState('2');
   const [feeLoading, setFeeLoading] = useState(true);
   const [feeSaving, setFeeSaving] = useState(false);
+  // UI-007 (kat. B): saklar & persen fee mengubah draf di layar, tapi
+  // baru tersimpan saat "Simpan Fee" ditekan — tandai "Belum tersimpan"
+  // supaya pengguna tidak mengira perubahan langsung berlaku.
+  const [feeDirty, setFeeDirty] = useState(false);
 
   // Detail salesman (24 Nov 2026): modal mengikuti pola web
   // (SalesmanDetailModal) — angka dihitung server, APK hanya tampil.
@@ -108,6 +115,9 @@ export const SalesmenScreen: React.FC = () => {
   const [detailError, setDetailError] = useState('');
   const [savingSaleId, setSavingSaleId] = useState<string | null>(null);
   const [rowMessage, setRowMessage] = useState('');
+  // UI-007 (kat. B): riwayat penjualan salesman dibatasi 50 baris per
+  // halaman supaya daftar yang sangat panjang tidak dirender sekaligus.
+  const [visibleSalesCount, setVisibleSalesCount] = useState(50);
   // Draft override per baris: enabled "global" | "on" | "off",
   // percent "" = ikut persen global.
   const [drafts, setDrafts] = useState<Record<string, { enabled: string; percent: string }>>({});
@@ -116,6 +126,7 @@ export const SalesmenScreen: React.FC = () => {
     if (!canRead) { setLoading(false); setFeeLoading(false); return; }
     if (isRefresh) setRefreshing(true);
     else setLoading(true);
+    setLoadError(false);
     try {
       // false = semua salesman (termasuk nonaktif), supaya SUPER_ADMIN
       // bisa mengaktifkan kembali yang dinonaktifkan.
@@ -123,10 +134,12 @@ export const SalesmenScreen: React.FC = () => {
       if (res.success && Array.isArray(res.data)) {
         setSalesmen(res.data);
       } else if (!res.success) {
+        setLoadError(true);
         AppToast.error('Gagal', res.error || 'Gagal memuat daftar salesman');
       }
     } catch (e) {
       console.warn('[SALESMEN] Error loading salesmen:', e);
+      setLoadError(true);
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -139,6 +152,7 @@ export const SalesmenScreen: React.FC = () => {
         setFeeEnabled(feeRes.data.enabled);
         setFeePercent(feeRes.data.percent);
         setFeePercentDraft(String(feeRes.data.percent));
+        setFeeDirty(false);
       } else if (!feeRes.success) {
         AppToast.error('Gagal', feeRes.error || 'Gagal memuat pengaturan fee');
       }
@@ -162,6 +176,7 @@ export const SalesmenScreen: React.FC = () => {
         setFeeEnabled(res.data.enabled);
         setFeePercent(res.data.percent);
         setFeePercentDraft(String(res.data.percent));
+        setFeeDirty(false);
         AppToast.success('Sukses', feeEnabled ? `Fee salesman diaktifkan: ${percent}% per invoice.` : 'Fee salesman dimatikan — semua invoice kini fee Rp0.');
       } else {
         AppToast.error('Gagal', res.error || 'Gagal menyimpan pengaturan fee');
@@ -189,6 +204,7 @@ export const SalesmenScreen: React.FC = () => {
     setDetail(null);
     setDetailError('');
     setRowMessage('');
+    setVisibleSalesCount(50);
     setDetailLoading(true);
     try {
       const res = await salesService.getSalesmanDetail(salesman.id);
@@ -314,19 +330,35 @@ export const SalesmenScreen: React.FC = () => {
     }
   };
 
-  const handleToggle = async (salesman: Salesman) => {
-    const res = await salesService.toggleSalesmanStatus(salesman);
-    if (res.success) {
-      AppToast.success('Sukses', res.data?.isActive ? `"${salesman.name}" diaktifkan` : `"${salesman.name}" dinonaktifkan`);
-      // Sinkronkan tampilan modal detail yang sedang terbuka (WS-3:
-      // toggle kini dipanggil dari dalam modal detail).
-      setDetailSalesman((prev) =>
-        prev && prev.id === salesman.id ? { ...prev, isActive: res.data?.isActive ?? !salesman.isActive } : prev
-      );
-      loadData();
-    } else {
-      AppToast.error('Gagal', res.error || 'Gagal mengubah status salesman');
-    }
+  // UI-007 (kat. B): toggle langsung mengubah status di server, jadi
+  // minta konfirmasi dulu supaya tidak berubah karena ketukan tak sengaja.
+  const handleToggle = (salesman: Salesman) => {
+    Alert.alert(
+      'Ubah Status Salesman',
+      salesman.isActive
+        ? `Nonaktifkan salesman "${salesman.name}"? Salesman nonaktif tidak bisa dipilih di POS.`
+        : `Aktifkan kembali salesman "${salesman.name}"?`,
+      [
+        { text: 'Batal', style: 'cancel' },
+        {
+          text: salesman.isActive ? 'Nonaktifkan' : 'Aktifkan',
+          onPress: async () => {
+            const res = await salesService.toggleSalesmanStatus(salesman);
+            if (res.success) {
+              AppToast.success('Sukses', res.data?.isActive ? `"${salesman.name}" diaktifkan` : `"${salesman.name}" dinonaktifkan`);
+              // Sinkronkan tampilan modal detail yang sedang terbuka (WS-3:
+              // toggle kini dipanggil dari dalam modal detail).
+              setDetailSalesman((prev) =>
+                prev && prev.id === salesman.id ? { ...prev, isActive: res.data?.isActive ?? !salesman.isActive } : prev
+              );
+              loadData();
+            } else {
+              AppToast.error('Gagal', res.error || 'Gagal mengubah status salesman');
+            }
+          },
+        },
+      ]
+    );
   };
 
   const handleDelete = (salesman: Salesman) => {
@@ -419,10 +451,16 @@ export const SalesmenScreen: React.FC = () => {
         <View style={[styles.colName, styles.nameCell]}>
           <View style={[styles.statusDot, { backgroundColor: item.isActive ? Colors.success : Colors.textTertiary }]} />
           <Text style={styles.nameText} numberOfLines={1}>{item.name}</Text>
+          {/* Badge teks "Nonaktif" — jangan hanya mengandalkan warna titik. */}
+          {!item.isActive && (
+            <View style={styles.inactiveBadge}>
+              <Text style={styles.inactiveBadgeText} numberOfLines={1}>Nonaktif</Text>
+            </View>
+          )}
         </View>
-        <Text style={[styles.tableCell, styles.colTrx]} numberOfLines={1}>{item.salesCount ?? 0}</Text>
-        <Text style={[styles.tableCell, styles.colMoney]} numberOfLines={1}>{formatPlain(item.totalSales ?? 0)}</Text>
-        <Text style={[styles.tableCell, styles.colMoney, styles.feeText]} numberOfLines={1}>{formatPlain(item.totalFee ?? 0)}</Text>
+        <Text style={[styles.tableCell, styles.colTrx]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75}>{item.salesCount ?? 0}</Text>
+        <Text style={[styles.tableCell, styles.colMoney]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75}>{formatPlain(item.totalSales ?? 0)}</Text>
+        <Text style={[styles.tableCell, styles.colMoney, styles.feeText]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75}>{formatPlain(item.totalFee ?? 0)}</Text>
       </TouchableOpacity>
     );
   };
@@ -442,8 +480,8 @@ export const SalesmenScreen: React.FC = () => {
       <View style={styles.feeCard}>
         <View style={styles.feeCardHeader}>
           <Ionicons name="pricetag-outline" size={18} color={ACCENT} />
-          <Text style={styles.feeCardTitle}>Fee Salesman (per invoice)</Text>
-          <Text style={styles.feeStatusText}>
+          <Text style={styles.feeCardTitle} numberOfLines={1}>Fee Salesman (per invoice)</Text>
+          <Text style={styles.feeStatusText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
             {feeLoading ? '…' : feeEnabled ? `Aktif ${feePercent}%` : 'Nonaktif'}
           </Text>
         </View>
@@ -455,8 +493,11 @@ export const SalesmenScreen: React.FC = () => {
               <Text style={styles.feeLabel}>Fee salesman aktif</Text>
               <Switch
                 value={feeEnabled}
-                onValueChange={setFeeEnabled}
+                onValueChange={(v) => { setFeeEnabled(v); setFeeDirty(true); }}
                 trackColor={{ false: '#D1D5DB', true: ACCENT }}
+                accessibilityRole="switch"
+                accessibilityLabel="Fee salesman aktif"
+                accessibilityState={{ checked: feeEnabled }}
               />
             </View>
             <View style={styles.feeRow}>
@@ -464,13 +505,17 @@ export const SalesmenScreen: React.FC = () => {
               <TextInput
                 style={[styles.input, styles.feePercentInput]}
                 value={feePercentDraft}
-                onChangeText={setFeePercentDraft}
+                onChangeText={(t) => { setFeePercentDraft(t); setFeeDirty(true); }}
                 keyboardType="number-pad"
                 maxLength={3}
                 placeholder="2"
                 placeholderTextColor={Colors.textTertiary}
+                returnKeyType="done"
               />
             </View>
+            {feeDirty && (
+              <Text style={styles.unsavedText}>Belum tersimpan — tekan "Simpan Fee".</Text>
+            )}
             <AccentButton
               title={feeSaving ? 'Menyimpan…' : 'Simpan Fee'}
               onPress={handleSaveFeeSetting}
@@ -478,7 +523,7 @@ export const SalesmenScreen: React.FC = () => {
               style={{ marginTop: 8 }}
             />
             <Text style={styles.feeNote}>
-              Fee = floor(total × persen / 100) per invoice. Fee mati = Rp0 semua invoice. Fee tidak dicetak di invoice.
+              Fee = floor(total × persen / 100) per invoice. Fee nonaktif = Rp0 semua invoice. Fee tidak dicetak di invoice.
             </Text>
           </>
         ) : (
@@ -499,36 +544,52 @@ export const SalesmenScreen: React.FC = () => {
             onChangeText={setSearch}
             placeholder="Cari nama / no. HP…"
             placeholderTextColor={Colors.textTertiary}
+            returnKeyType="search"
           />
           {search ? (
-            <TouchableOpacity onPress={() => setSearch('')}>
+            <TouchableOpacity
+              onPress={() => setSearch('')}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessibilityRole="button"
+              accessibilityLabel="Hapus pencarian"
+            >
               <Ionicons name="close-circle" size={18} color={Colors.textTertiary} />
             </TouchableOpacity>
           ) : null}
         </View>
       </View>
-      <ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator={false} style={styles.chipStrip}>
-        <View style={styles.chipRow}>
-          {statusChips.map((chip) => (
-            <TouchableOpacity
-              key={chip.key}
-              onPress={() => setStatusFilter(chip.key)}
-              style={[styles.chip, statusFilter === chip.key && styles.chipActive]}
-            >
-              <Text style={[styles.chipText, statusFilter === chip.key && styles.chipTextActive]}>{chip.label}</Text>
-            </TouchableOpacity>
-          ))}
-          <View style={styles.chipDivider} />
-          {sortChips.map((chip) => (
-            <TouchableOpacity
-              key={chip.key}
-              onPress={() => setSortKey(chip.key)}
-              style={[styles.chip, sortKey === chip.key && styles.chipActive]}
-            >
-              <Text style={[styles.chipText, sortKey === chip.key && styles.chipTextActive]}>{chip.label}</Text>
-            </TouchableOpacity>
-          ))}
-        </View>
+      {/* UI-120 (laporan Jery 9 Des 2026): strip filter dulu membentang
+          selebar layar dengan ruang kosong besar di tengah — chip dibungkus
+          View di dalam ScrollView horizontal + bar latar penuh. Kini chip
+          jadi anak langsung ScrollView (pola POS/Debt/Delivery) dengan
+          layout di contentContainerStyle + flexGrow: 0, jadi lebarnya
+          mengikuti isi. Logika filter tidak berubah. */}
+      <ScrollView
+        horizontal
+        nestedScrollEnabled
+        showsHorizontalScrollIndicator={false}
+        style={styles.chipStrip}
+        contentContainerStyle={styles.chipRow}
+      >
+        {statusChips.map((chip) => (
+          <TouchableOpacity
+            key={chip.key}
+            onPress={() => setStatusFilter(chip.key)}
+            style={[styles.chip, statusFilter === chip.key && styles.chipActive]}
+          >
+            <Text style={[styles.chipText, statusFilter === chip.key && styles.chipTextActive]}>{chip.label}</Text>
+          </TouchableOpacity>
+        ))}
+        <View style={styles.chipDivider} />
+        {sortChips.map((chip) => (
+          <TouchableOpacity
+            key={chip.key}
+            onPress={() => setSortKey(chip.key)}
+            style={[styles.chip, sortKey === chip.key && styles.chipActive]}
+          >
+            <Text style={[styles.chipText, sortKey === chip.key && styles.chipTextActive]}>{chip.label}</Text>
+          </TouchableOpacity>
+        ))}
       </ScrollView>
       <Text style={styles.resultCount}>
         Menampilkan {filteredSalesmen.length} dari {salesmen.length} salesman
@@ -537,6 +598,13 @@ export const SalesmenScreen: React.FC = () => {
       {loading ? (
         <View style={styles.centerBox}>
           <ActivityIndicator size="large" color={ACCENT} />
+        </View>
+      ) : loadError && salesmen.length === 0 ? (
+        <View style={styles.emptyBox}>
+          <Ionicons name="cloud-offline-outline" size={48} color={Colors.textTertiary} />
+          <Text style={styles.emptyTitle}>Gagal memuat salesman</Text>
+          <Text style={styles.emptyDesc}>Periksa koneksi internet, lalu coba lagi.</Text>
+          <AccentButton title="Coba Lagi" onPress={() => loadData()} style={{ marginTop: 12 }} />
         </View>
       ) : (
         <View style={styles.tableContainer}>
@@ -577,18 +645,23 @@ export const SalesmenScreen: React.FC = () => {
             ListFooterComponent={
               filteredSalesmen.length > 0 ? (
                 <View style={[styles.tableRow, styles.tableFooter]}>
-                  <Text style={[styles.footerCell, styles.colName]}>TOTAL</Text>
-                  <Text style={[styles.footerCell, styles.colTrx, { textAlign: 'right' }]}>{totals.salesCount}</Text>
-                  <Text style={[styles.footerCell, styles.colMoney, { textAlign: 'right' }]}>{formatPlain(totals.totalSales)}</Text>
-                  <Text style={[styles.footerCell, styles.colMoney, { textAlign: 'right', color: ACCENT }]}>{formatPlain(totals.totalFee)}</Text>
+                  <Text style={[styles.footerCell, styles.colName]} numberOfLines={1}>TOTAL</Text>
+                  <Text style={[styles.footerCell, styles.colTrx, { textAlign: 'right' }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75}>{totals.salesCount}</Text>
+                  <Text style={[styles.footerCell, styles.colMoney, { textAlign: 'right' }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75}>{formatPlain(totals.totalSales)}</Text>
+                  <Text style={[styles.footerCell, styles.colMoney, { textAlign: 'right', color: ACCENT }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75}>{formatPlain(totals.totalFee)}</Text>
                 </View>
               ) : null
             }
             ListEmptyComponent={
-              <View style={styles.centerBox}>
+              <View style={styles.emptyBox}>
                 <Ionicons name="people-outline" size={48} color={Colors.textTertiary} style={{ marginBottom: 8 }} />
-                <Text style={styles.emptyText}>
+                <Text style={styles.emptyTitle}>
                   {salesmen.length === 0 ? 'Belum ada salesman' : 'Tidak ada salesman yang cocok dengan filter'}
+                </Text>
+                <Text style={styles.emptyDesc}>
+                  {salesmen.length === 0
+                    ? 'Salesman yang ditambahkan akan tampil di sini.'
+                    : 'Coba kata kunci, filter status, atau urutan yang lain.'}
                 </Text>
               </View>
             }
@@ -597,7 +670,13 @@ export const SalesmenScreen: React.FC = () => {
       )}
 
       {isSuperAdmin && (
-        <TouchableOpacity style={styles.fab} onPress={openAddForm}>
+        <TouchableOpacity
+          style={styles.fab}
+          onPress={openAddForm}
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          accessibilityRole="button"
+          accessibilityLabel="Tambah salesman baru"
+        >
           <Ionicons name="add" size={30} color="#FFF" />
         </TouchableOpacity>
       )}
@@ -606,25 +685,35 @@ export const SalesmenScreen: React.FC = () => {
           History. Semua info & aksi yang dulu ada di tiap baris
           (no. HP, status + toggle, Detail/Ubah/Hapus, override fee)
           pindah ke sini. ── */}
-      <Modal visible={detailSalesman !== null} animationType="slide">
+      <Modal visible={detailSalesman !== null} animationType="slide" onRequestClose={() => setDetailSalesman(null)}>
         <SafeAreaView style={styles.detailContainer}>
           <View style={styles.detailHeader}>
-            <TouchableOpacity onPress={() => setDetailSalesman(null)}>
+            <TouchableOpacity
+              onPress={() => setDetailSalesman(null)}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessibilityRole="button"
+              accessibilityLabel="Kembali"
+            >
               <Ionicons name="arrow-back" size={24} color={Colors.textPrimary} />
             </TouchableOpacity>
-            <Text style={styles.detailHeaderTitle}>Detail Salesman</Text>
-            <TouchableOpacity onPress={() => setDetailSalesman(null)}>
+            <Text style={styles.detailHeaderTitle} numberOfLines={1}>Detail Salesman</Text>
+            <TouchableOpacity
+              onPress={() => setDetailSalesman(null)}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessibilityRole="button"
+              accessibilityLabel="Tutup detail salesman"
+            >
               <Ionicons name="close" size={24} color={Colors.textPrimary} />
             </TouchableOpacity>
           </View>
 
-          <ScrollView style={{ flex: 1 }} contentContainerStyle={[styles.detailContent, { flexGrow: 1 }]}>
+          <ScrollView style={{ flex: 1 }} contentContainerStyle={[styles.detailContent, { flexGrow: 1 }]} keyboardShouldPersistTaps="handled">
             {detailSalesman && (
               <GlassCard padding={16} style={styles.detailSection}>
-                <Text style={styles.detailName}>{detailSalesman.name}</Text>
+                <Text style={styles.detailName} numberOfLines={2}>{detailSalesman.name}</Text>
                 <View style={styles.detailRow}>
                   <Text style={styles.detailLabel}>No. HP</Text>
-                  <Text style={styles.detailValue}>{detailSalesman.phone || '-'}</Text>
+                  <Text style={styles.detailValue} numberOfLines={1}>{detailSalesman.phone || '-'}</Text>
                 </View>
                 <View style={styles.detailRow}>
                   <Text style={styles.detailLabel}>Status</Text>
@@ -646,6 +735,9 @@ export const SalesmenScreen: React.FC = () => {
                   <TouchableOpacity
                     style={styles.toggleBtn}
                     onPress={() => handleToggle(detailSalesman)}
+                    hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
+                    accessibilityRole="button"
+                    accessibilityLabel={detailSalesman.isActive ? 'Nonaktifkan salesman' : 'Aktifkan salesman'}
                   >
                     <Ionicons name="swap-horizontal-outline" size={16} color={ACCENT} />
                     <Text style={styles.toggleBtnText}>
@@ -669,16 +761,16 @@ export const SalesmenScreen: React.FC = () => {
               <>
                 <View style={styles.totalsRow}>
                   <View style={styles.totalBox}>
-                    <Text style={styles.totalLabel}>Transaksi</Text>
-                    <Text style={styles.totalValue}>{detail.salesCount}</Text>
+                    <Text style={styles.totalLabel} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>Transaksi</Text>
+                    <Text style={styles.totalValue} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>{detail.salesCount}</Text>
                   </View>
                   <View style={styles.totalBox}>
-                    <Text style={styles.totalLabel}>Total Penjualan</Text>
-                    <Text style={styles.totalValueSmall}>{formatCurrency(detail.totalSales)}</Text>
+                    <Text style={styles.totalLabel} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>Total Penjualan</Text>
+                    <Text style={styles.totalValueSmall} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>{formatCurrency(detail.totalSales)}</Text>
                   </View>
                   <View style={styles.totalBox}>
-                    <Text style={styles.totalLabel}>Total Fee</Text>
-                    <Text style={[styles.totalValueSmall, { color: ACCENT }]}>{formatCurrency(detail.totalFee)}</Text>
+                    <Text style={styles.totalLabel} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>Total Fee</Text>
+                    <Text style={[styles.totalValueSmall, { color: ACCENT }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>{formatCurrency(detail.totalFee)}</Text>
                   </View>
                 </View>
                 {!detail.feeSetting.enabled && (
@@ -690,19 +782,19 @@ export const SalesmenScreen: React.FC = () => {
                 {detail.sales.length === 0 ? (
                   <Text style={styles.sub}>Belum ada transaksi untuk salesman ini</Text>
                 ) : (
-                  detail.sales.map((row: SalesmanDetailSaleRow) => {
+                  detail.sales.slice(0, visibleSalesCount).map((row: SalesmanDetailSaleRow) => {
                     const draft = drafts[row.id] || { enabled: 'global', percent: '' };
                     return (
                       <View key={row.id} style={styles.detailRowCard}>
                         <View style={styles.detailRowMain}>
-                          <Text style={styles.detailInvoice}>{row.invoiceNumber}</Text>
-                          <Text style={styles.sub}>{formatShortDate(row.saleDate)}</Text>
-                          <Text style={styles.sub}>{row.customerName} • {row.status}</Text>
-                          <Text style={[styles.sub, { fontWeight: FontWeight.bold, color: Colors.textPrimary }]}>
+                          <Text style={styles.detailInvoice} numberOfLines={1}>{row.invoiceNumber}</Text>
+                          <Text style={styles.sub} numberOfLines={1}>{formatShortDate(row.saleDate)}</Text>
+                          <Text style={styles.sub} numberOfLines={1}>{row.customerName} • {row.status}</Text>
+                          <Text style={[styles.sub, { fontWeight: FontWeight.bold, color: Colors.textPrimary }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
                             {formatCurrency(row.grandTotal)}
                           </Text>
-                          <Text style={[styles.sub, { color: ACCENT, fontWeight: FontWeight.bold }]}>
-                            Fee: {row.feeEnabled ? `${row.feePercent}%` : '0% (mati)'}{row.feePercentOverride !== null ? ' (khusus invoice)' : ''} = {formatCurrency(row.feeAmount)}
+                          <Text style={[styles.sub, { color: ACCENT, fontWeight: FontWeight.bold }]} numberOfLines={2}>
+                            Fee: {row.feeEnabled ? `${row.feePercent}%` : '0% (nonaktif)'}{row.feePercentOverride !== null ? ' (khusus invoice)' : ''} = {formatCurrency(row.feeAmount)}
                           </Text>
                         </View>
                         {isSuperAdmin && (
@@ -731,11 +823,15 @@ export const SalesmenScreen: React.FC = () => {
                                 placeholder={`${detail.feeSetting.percent}%`}
                                 placeholderTextColor={Colors.textTertiary}
                                 editable={savingSaleId !== row.id}
+                                returnKeyType="done"
                               />
                               <TouchableOpacity
                                 style={styles.percentSaveBtn}
                                 disabled={savingSaleId === row.id}
                                 onPress={() => handlePercentSave(row.id)}
+                                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                                accessibilityRole="button"
+                                accessibilityLabel="Simpan persen fee invoice ini"
                               >
                                 <Text style={styles.percentSaveText}>{savingSaleId === row.id ? '…' : '✓'}</Text>
                               </TouchableOpacity>
@@ -747,10 +843,23 @@ export const SalesmenScreen: React.FC = () => {
                     );
                   })
                 )}
+                {/* UI-007 (kat. B): muat riwayat bertahap, 50 baris sekali. */}
+                {detail.sales.length > visibleSalesCount && (
+                  <>
+                    <Text style={[styles.sub, { textAlign: 'center' }]}>
+                      Menampilkan {visibleSalesCount} dari {detail.sales.length} transaksi
+                    </Text>
+                    <AccentButton
+                      title={`Muat Lebih (${detail.sales.length - visibleSalesCount} lagi)`}
+                      onPress={() => setVisibleSalesCount((c) => c + 50)}
+                      style={{ marginTop: 8 }}
+                    />
+                  </>
+                )}
                 {rowMessage ? <Text style={[styles.sub, { marginTop: 8 }]}>{rowMessage}</Text> : null}
                 {isSuperAdmin && (
                   <Text style={styles.feeNote}>
-                    Hanya SUPER_ADMIN yang bisa mengubah fee per invoice. &quot;Ikut global&quot; = invoice mengikuti saklar fee global; kalau saklar global mati, fee invoice ini tetap Rp0.
+                    Hanya SUPER_ADMIN yang bisa mengubah fee per invoice. &quot;Ikut global&quot; = invoice mengikuti saklar fee global; kalau saklar global nonaktif, fee invoice ini tetap Rp0.
                   </Text>
                 )}
               </>
@@ -777,16 +886,27 @@ export const SalesmenScreen: React.FC = () => {
         </SafeAreaView>
       </Modal>
 
-      <Modal visible={showForm} transparent animationType="fade">
+      <Modal visible={showForm} transparent animationType="fade" onRequestClose={() => setShowForm(false)}>
         <View style={styles.modalOverlay}>
+          {/* UI-007 (kat. B): KeyboardAvoidingView — keyboard tidak lagi
+              menutupi input bawah & tombol Simpan. */}
+          <KeyboardAvoidingView
+            style={styles.modalKav}
+            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          >
           <View style={styles.modalContent}>
             <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>{formData.id ? 'Ubah Salesman' : 'Tambah Salesman'}</Text>
-              <TouchableOpacity onPress={() => setShowForm(false)}>
+              <Text style={styles.modalTitle} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85}>{formData.id ? 'Ubah Salesman' : 'Tambah Salesman'}</Text>
+              <TouchableOpacity
+                onPress={() => setShowForm(false)}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                accessibilityRole="button"
+                accessibilityLabel="Tutup formulir salesman"
+              >
                 <Ionicons name="close" size={24} color={Colors.textPrimary} />
               </TouchableOpacity>
             </View>
-            <ScrollView style={{ flex: 1, padding: 16 }} contentContainerStyle={{ flexGrow: 1, paddingBottom: 24 }}>
+            <ScrollView style={{ flex: 1, padding: 16 }} contentContainerStyle={{ flexGrow: 1, paddingBottom: 24 }} keyboardShouldPersistTaps="handled">
               <Text style={styles.inputLabel}>Nama Salesman <Text style={{ color: Colors.error }}>*</Text></Text>
               <TextInput
                 style={styles.input}
@@ -795,6 +915,7 @@ export const SalesmenScreen: React.FC = () => {
                 placeholder="Nama salesman"
                 placeholderTextColor={Colors.textTertiary}
                 maxLength={100}
+                returnKeyType="next"
               />
               <Text style={styles.inputLabel}>No. HP (opsional)</Text>
               <TextInput
@@ -805,6 +926,7 @@ export const SalesmenScreen: React.FC = () => {
                 placeholderTextColor={Colors.textTertiary}
                 keyboardType="phone-pad"
                 maxLength={30}
+                returnKeyType="done"
               />
               <AccentButton
                 title={saving ? 'Menyimpan…' : 'Simpan'}
@@ -814,6 +936,7 @@ export const SalesmenScreen: React.FC = () => {
               />
             </ScrollView>
           </View>
+          </KeyboardAvoidingView>
         </View>
       </Modal>
     </SafeAreaView>
@@ -828,6 +951,12 @@ const styles = StyleSheet.create({
   subtitle: { fontSize: FontSize.sm, color: Colors.textSecondary, marginTop: 4 },
   centerBox: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },
   emptyText: { fontSize: FontSize.sm, color: Colors.textTertiary, textAlign: 'center' },
+  // Kotak kosong/gagal — pola TransactionHistoryScreen.
+  emptyBox: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 48, gap: 12 },
+  emptyTitle: { fontSize: FontSize.lg, fontWeight: FontWeight.bold, color: Colors.textPrimary, textAlign: 'center' },
+  emptyDesc: { fontSize: FontSize.sm, color: Colors.textSecondary, textAlign: 'center' },
+  // Teks "Belum tersimpan" untuk draf fee yang belum ditekan Simpan.
+  unsavedText: { fontSize: FontSize.xs, color: Colors.warning, fontWeight: FontWeight.semibold, marginTop: 8 },
   // Tombol utama lokal (aksen #7F1D1D, solid).
   accentButton: {
     backgroundColor: ACCENT, borderRadius: BorderRadius.md,
@@ -871,13 +1000,16 @@ const styles = StyleSheet.create({
     gap: Spacing.sm,
   },
   searchInput: { flex: 1, color: Colors.textPrimary, fontSize: FontSize.sm },
+  // UI-120: strip filter ringkas — tanpa bar latar selebar layar
+  // (background + border bawah dihapus); flexGrow: 0 supaya ScrollView
+  // horizontal tidak ikut membesar (baseHorizontal RN memberi flexGrow: 1).
   chipStrip: {
-    backgroundColor: Colors.surfaceLight,
-    borderBottomWidth: 1,
-    borderColor: Colors.border,
+    flexGrow: 0,
     paddingVertical: 8,
   },
-  chipRow: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 12 },
+  // UI-120: dipakai sebagai contentContainerStyle ScrollView (bukan View
+  // pembungkus) + flexGrow: 0, supaya lebar baris chip mengikuti isi.
+  chipRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.sm, paddingHorizontal: 12, flexGrow: 0 },
   chip: {
     paddingHorizontal: 10, paddingVertical: 6, borderRadius: BorderRadius.full,
     borderWidth: 1, borderColor: 'rgba(0,0,0,0.12)', backgroundColor: Colors.surface,
@@ -922,12 +1054,15 @@ const styles = StyleSheet.create({
     borderColor: Colors.border,
   },
   footerCell: { fontSize: 12, fontWeight: FontWeight.bold, color: Colors.textPrimary },
-  colName: { flex: 1.9 },
-  colTrx: { flex: 0.5, textAlign: 'right' },
-  colMoney: { flex: 1.5, textAlign: 'right' },
-  nameCell: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingRight: 4 },
-  statusDot: { width: 8, height: 8, borderRadius: 4 },
-  nameText: { flex: 1, fontSize: 12, fontWeight: FontWeight.bold, color: ACCENT },
+  colName: { flex: 1.9, minWidth: 0, flexShrink: 1 },
+  colTrx: { flex: 0.5, textAlign: 'right', minWidth: 0, flexShrink: 1 },
+  colMoney: { flex: 1.5, textAlign: 'right', minWidth: 0, flexShrink: 1 },
+  nameCell: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingRight: 4, minWidth: 0 },
+  statusDot: { width: 8, height: 8, borderRadius: 4, flexShrink: 0 },
+  nameText: { flex: 1, flexShrink: 1, minWidth: 0, fontSize: 12, fontWeight: FontWeight.bold, color: ACCENT },
+  // Badge teks "Nonaktif" di samping nama — jangan hanya warna titik.
+  inactiveBadge: { backgroundColor: 'rgba(0,0,0,0.06)', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4, flexShrink: 0 },
+  inactiveBadgeText: { fontSize: 9, fontWeight: FontWeight.bold, color: Colors.textTertiary },
   feeText: { color: ACCENT, fontWeight: FontWeight.bold },
   sub: { fontSize: FontSize.sm, color: Colors.textSecondary, marginTop: 2 },
   fab: {
@@ -953,7 +1088,7 @@ const styles = StyleSheet.create({
   feePercentInput: { width: 80, textAlign: 'right' },
   feeNote: { fontSize: FontSize.xs, color: Colors.textSecondary, marginTop: 8, lineHeight: 18 },
   totalsRow: { flexDirection: 'row', gap: 8, marginTop: 16 },
-  totalBox: { flex: 1, backgroundColor: Colors.background, borderRadius: BorderRadius.md, padding: 10, alignItems: 'center', borderWidth: 1, borderColor: 'rgba(0,0,0,0.05)' },
+  totalBox: { flex: 1, minWidth: 0, backgroundColor: Colors.background, borderRadius: BorderRadius.md, padding: 10, alignItems: 'center', borderWidth: 1, borderColor: 'rgba(0,0,0,0.05)' },
   totalLabel: { fontSize: FontSize.xs, color: Colors.textSecondary },
   totalValue: { fontSize: FontSize.lg, fontWeight: FontWeight.bold, color: Colors.textPrimary, marginTop: 4 },
   totalValueSmall: { fontSize: FontSize.sm, fontWeight: FontWeight.bold, color: Colors.textPrimary, marginTop: 4, textAlign: 'center' },
@@ -969,10 +1104,11 @@ const styles = StyleSheet.create({
   overridePercentRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 8 },
   percentSaveBtn: { backgroundColor: ACCENT, borderRadius: BorderRadius.md, paddingHorizontal: 16, paddingVertical: 10, alignItems: 'center', justifyContent: 'center' },
   percentSaveText: { color: '#FFFFFF', fontSize: FontSize.md, fontWeight: FontWeight.bold },
+  modalKav: { flex: 1, justifyContent: 'flex-end' },
   modalOverlay: { flex: 1, backgroundColor: Colors.overlay, justifyContent: 'flex-end' },
   modalContent: { backgroundColor: Colors.surface, borderTopLeftRadius: 20, borderTopRightRadius: 20, maxHeight: '80%' },
   modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 16, borderBottomWidth: 1, borderColor: 'rgba(0,0,0,0.05)' },
-  modalTitle: { fontSize: FontSize.md, fontWeight: FontWeight.bold, color: Colors.textPrimary },
+  modalTitle: { flex: 1, flexShrink: 1, minWidth: 0, fontSize: FontSize.md, fontWeight: FontWeight.bold, color: Colors.textPrimary },
   inputLabel: { fontSize: FontSize.sm, fontWeight: FontWeight.semibold, color: Colors.textPrimary, marginBottom: 6, marginTop: 12 },
   input: {
     borderWidth: 1, borderColor: 'rgba(0,0,0,0.1)', borderRadius: BorderRadius.md,
@@ -991,7 +1127,7 @@ const styles = StyleSheet.create({
     borderColor: Colors.border,
     paddingHorizontal: Spacing.lg,
   },
-  detailHeaderTitle: { fontSize: FontSize.lg, fontWeight: FontWeight.bold, color: Colors.textPrimary },
+  detailHeaderTitle: { fontSize: FontSize.lg, fontWeight: FontWeight.bold, color: Colors.textPrimary, flexShrink: 1, minWidth: 0 },
   detailContent: { padding: Spacing.lg, gap: Spacing.md },
   detailSection: { gap: 8 },
   detailName: { fontSize: FontSize.xl, fontWeight: FontWeight.extrabold, color: ACCENT },
@@ -1001,8 +1137,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingVertical: 4,
   },
-  detailLabel: { fontSize: FontSize.sm, color: Colors.textTertiary },
-  detailValue: { fontSize: FontSize.sm, fontWeight: FontWeight.semibold, color: Colors.textPrimary },
+  detailLabel: { fontSize: FontSize.sm, color: Colors.textTertiary, flexShrink: 0, marginRight: 12 },
+  detailValue: { flex: 1, flexShrink: 1, minWidth: 0, fontSize: FontSize.sm, fontWeight: FontWeight.semibold, color: Colors.textPrimary, textAlign: 'right' },
   statusBadge: {
     paddingHorizontal: 10, paddingVertical: 4,
     borderRadius: BorderRadius.full,

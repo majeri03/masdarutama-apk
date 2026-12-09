@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { View, Text, StyleSheet, FlatList, TouchableOpacity, ScrollView, Alert } from 'react-native';
+import { View, Text, StyleSheet, FlatList, TouchableOpacity, ScrollView, Alert, RefreshControl } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
 import { useNotificationCenterStore } from '../stores/notificationCenter.store';
 import { humanizeNotificationBody, normalizeNotificationData } from '../utils/notificationText';
+import { formatDateTime } from '../utils/formatters';
 import { Colors, Spacing, FontSize, FontWeight, BorderRadius } from '../constants/theme';
 import { GlassCard } from '../components/ui';
 import { navigateToScreen, sendTestNotification, getPushTokenStatus } from '../hooks/usePushNotifications';
@@ -109,11 +110,25 @@ export const NotificationCenterScreen: React.FC = () => {
   } = useNotificationCenterStore();
 
   const [testingNotif, setTestingNotif] = useState(false);
+  // UI-129 (kat. D): gagal ambil notifikasi remote dulu diam — daftar
+  // lokal tampil seperti "tidak ada notifikasi". Sekarang ada banner error.
+  const [remoteError, setRemoteError] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
 
   useEffect(() => {
     cleanupOldNotifications();
-    fetchRemoteNotifications();
+    // UI-129: fetchRemoteNotifications melempar kalau gagal (store) —
+    // tangkap di sini supaya tampil banner, bukan daftar kosong.
+    fetchRemoteNotifications().catch(() => setRemoteError(true));
   }, []);
+
+  const onRefresh = () => {
+    setRefreshing(true);
+    setRemoteError(false);
+    fetchRemoteNotifications()
+      .catch(() => setRemoteError(true))
+      .finally(() => setRefreshing(false));
+  };
 
   // FIX (Nov 2026): tombol tes — memisahkan masalah "izin/channel HP" dari
   // masalah "server tidak mengirim push". Kalau tes ini muncul tapi pesanan
@@ -171,10 +186,10 @@ export const NotificationCenterScreen: React.FC = () => {
     }
   };
 
-  const formatDate = (isoString: string) => {
-    const d = new Date(isoString);
-    return `${d.toLocaleDateString('id-ID')} ${d.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}`;
-  };
+  // UI-130 (kat. E/D): tanggal memakai formatDateTime (guard tanggal
+  // rusak -> '-', zona WITA) — dulu `new Date(...).toLocaleString` tanpa
+  // guard bisa tampil "Invalid Date".
+  const formatDate = (isoString: string) => formatDateTime(isoString);
 
   /** Navigate ke screen yang tepat — bedakan Tab vs Stack */
   const handleNavigate = (screen: string, params?: any) => {
@@ -248,6 +263,8 @@ export const NotificationCenterScreen: React.FC = () => {
                   onPress={() => handleDeleteOne(item.id, title)}
                   hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                   style={styles.deleteBtn}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Hapus notifikasi ${title}`}
                 >
                   <Ionicons name="trash-outline" size={16} color={Colors.error} />
                 </TouchableOpacity>
@@ -256,9 +273,9 @@ export const NotificationCenterScreen: React.FC = () => {
                 <Text style={styles.cardBody} numberOfLines={3}>{body}</Text>
               )}
               <View style={styles.cardFooter}>
-                <Text style={styles.cardDate}>{formatDate(item.date)}</Text>
+                <Text style={styles.cardDate} numberOfLines={1}>{formatDate(item.date)}</Text>
                 {targetScreen && (
-                  <Text style={[styles.tapHint, { color: meta.color }]}>Ketuk untuk membuka →</Text>
+                  <Text style={[styles.tapHint, { color: meta.color }]} numberOfLines={1}>Ketuk untuk membuka →</Text>
                 )}
               </View>
             </View>
@@ -272,7 +289,13 @@ export const NotificationCenterScreen: React.FC = () => {
     <SafeAreaView style={styles.container}>
       {/* Header */}
       <View style={styles.header}>
-        <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backBtn}>
+        <TouchableOpacity
+          onPress={() => navigation.goBack()}
+          style={styles.backBtn}
+          hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+          accessibilityRole="button"
+          accessibilityLabel="Kembali"
+        >
           <Ionicons name="arrow-back" size={24} color={Colors.textPrimary} />
         </TouchableOpacity>
         <View style={{ flex: 1 }}>
@@ -283,6 +306,25 @@ export const NotificationCenterScreen: React.FC = () => {
         </View>
         <View style={{ width: 32 }} />
       </View>
+
+      {/* UI-129 (kat. D): banner kalau notifikasi remote gagal dimuat. */}
+      {remoteError && (
+        <View style={styles.remoteErrorBanner} accessibilityRole="alert">
+          <Ionicons name="cloud-offline-outline" size={18} color={Colors.error} />
+          <Text style={styles.remoteErrorText} numberOfLines={2}>
+            Notifikasi terbaru gagal dimuat. Yang tampil hanya yang tersimpan di HP.
+          </Text>
+          <TouchableOpacity
+            style={styles.remoteErrorRetryBtn}
+            onPress={onRefresh}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            accessibilityRole="button"
+            accessibilityLabel="Coba lagi memuat notifikasi"
+          >
+            <Text style={styles.remoteErrorRetryBtnText}>Coba Lagi</Text>
+          </TouchableOpacity>
+        </View>
+      )}
 
       {/* Category Filter Pills Container */}
       <View style={styles.categoryWrapper}>
@@ -304,6 +346,9 @@ export const NotificationCenterScreen: React.FC = () => {
                     : { backgroundColor: Colors.surface, borderColor: Colors.border },
                 ]}
                 onPress={() => setActiveFilter(cat.key)}
+                accessibilityRole="button"
+                accessibilityState={{ selected: isActive }}
+                accessibilityLabel={`Filter notifikasi: ${cat.label}`}
               >
                 <Ionicons
                   name={cat.icon}
@@ -327,17 +372,33 @@ export const NotificationCenterScreen: React.FC = () => {
       </View>
 
       <View style={styles.actionsRow}>
-        <TouchableOpacity onPress={markAllAsRead} style={styles.actionBtn}>
+        <TouchableOpacity
+          onPress={markAllAsRead}
+          style={styles.actionBtn}
+          accessibilityRole="button"
+          accessibilityLabel="Tandai semua notifikasi sudah dibaca"
+        >
           <Ionicons name="checkmark-done" size={16} color={Colors.primaryStart} />
           <Text style={styles.actionBtnText}>Baca Semua</Text>
         </TouchableOpacity>
-        <TouchableOpacity onPress={handleClearRead} style={[styles.actionBtn, { borderColor: Colors.error }]}>
+        <TouchableOpacity
+          onPress={handleClearRead}
+          style={[styles.actionBtn, { borderColor: Colors.error }]}
+          accessibilityRole="button"
+          accessibilityLabel="Bersihkan notifikasi yang sudah dibaca"
+        >
           <Ionicons name="trash-outline" size={16} color={Colors.error} />
           <Text style={[styles.actionBtnText, { color: Colors.error }]}>Bersihkan Terbaca</Text>
         </TouchableOpacity>
       </View>
 
-      <TouchableOpacity onPress={handleTestNotification} disabled={testingNotif} style={styles.testBtn}>
+      <TouchableOpacity
+        onPress={handleTestNotification}
+        disabled={testingNotif}
+        style={styles.testBtn}
+        accessibilityRole="button"
+        accessibilityLabel="Tes notifikasi"
+      >
         <Ionicons name="notifications-outline" size={16} color="#FFFFFF" />
         <Text style={styles.testBtnText}>{testingNotif ? 'Mengirim tes...' : 'Tes Notifikasi'}</Text>
       </TouchableOpacity>
@@ -351,6 +412,9 @@ export const NotificationCenterScreen: React.FC = () => {
         keyExtractor={(item) => item.id}
         renderItem={renderItem}
         contentContainerStyle={styles.listContent}
+        refreshControl={
+          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Colors.primaryStart} />
+        }
         ListEmptyComponent={
           <View style={styles.emptyContainer}>
             <Ionicons name="notifications-off-outline" size={48} color={Colors.textTertiary} />
@@ -377,7 +441,35 @@ const styles = StyleSheet.create({
     borderColor: Colors.border,
     paddingHorizontal: Spacing.lg,
   },
-  backBtn: { padding: 4 },
+  backBtn: { padding: 12 },
+  // UI-129 (kat. D): banner error notifikasi remote.
+  remoteErrorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: Colors.error + '12',
+    paddingHorizontal: Spacing.lg,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderColor: Colors.error + '20',
+  },
+  remoteErrorText: {
+    flex: 1,
+    fontSize: FontSize.xs,
+    color: Colors.error,
+    fontWeight: FontWeight.medium,
+  },
+  remoteErrorRetryBtn: {
+    backgroundColor: Colors.error,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: BorderRadius.sm,
+  },
+  remoteErrorRetryBtnText: {
+    color: '#fff',
+    fontSize: 11,
+    fontWeight: 'bold',
+  },
   headerTitle: {
     fontSize: FontSize.md,
     fontWeight: FontWeight.bold,
@@ -430,6 +522,7 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingHorizontal: 12,
     paddingVertical: 8,
+    minHeight: 44,
     borderWidth: 1,
     borderColor: Colors.primaryStart,
     borderRadius: BorderRadius.sm,
@@ -446,7 +539,8 @@ const styles = StyleSheet.create({
     gap: 6,
     marginHorizontal: Spacing.lg,
     marginBottom: Spacing.sm,
-    paddingVertical: 10,
+    paddingVertical: 12,
+    minHeight: 48,
     borderRadius: BorderRadius.sm,
     backgroundColor: Colors.primaryStart,
   },
@@ -516,6 +610,7 @@ const styles = StyleSheet.create({
   cardDate: {
     fontSize: 10,
     color: Colors.textTertiary,
+    flexShrink: 1,
   },
   cardFooter: {
     flexDirection: 'row',
@@ -527,6 +622,8 @@ const styles = StyleSheet.create({
     fontSize: 10,
     color: Colors.primaryStart,
     fontStyle: 'italic',
+    flexShrink: 1,
+    marginLeft: 8,
   },
   emptyContainer: {
     alignItems: 'center',

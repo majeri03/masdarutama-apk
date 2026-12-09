@@ -15,6 +15,7 @@ import {
   ActivityIndicator,
   RefreshControl,
   Share,
+  TouchableWithoutFeedback,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -101,6 +102,7 @@ export const TransactionHistoryScreen: React.FC = () => {
     }
     const searchParam = route.params?.search || route.params?.invoiceNumber;
     if (searchParam) {
+      setSearchInput(searchParam);
       setFilters((prev) => ({ ...prev, search: searchParam }));
       setPendingFilters((prev) => ({ ...prev, search: searchParam }));
     }
@@ -128,6 +130,16 @@ export const TransactionHistoryScreen: React.FC = () => {
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [loadingMore, setLoadingMore] = useState(false);
+  // UI-006: gagal jaringan dulu tampil sebagai "Belum ada transaksi".
+  const [loadError, setLoadError] = useState(false);
+  // UI-104: teks yang diketik (langsung) vs filter search yang dipakai
+  // fetch (debounce 400ms) — tanpa ini tiap huruf memicu fetch + spinner
+  // fullscreen sehingga daftar berkedip hilang-muncul.
+  const [searchInput, setSearchInput] = useState('');
+  // UI-104: sesudah muat pertama berhasil, ganti filter/search tidak lagi
+  // menampilkan spinner fullscreen (daftar lama dipertahankan + indikator
+  // kecil RefreshControl).
+  const hasLoadedRef = useRef(false);
 
   // Filter states
   const [filters, setFilters] = useState<FilterState>({
@@ -145,6 +157,10 @@ export const TransactionHistoryScreen: React.FC = () => {
   const [selectedSale, setSelectedSale] = useState<Sale | null>(null);
   const [showDetail, setShowDetail] = useState(false);
   const [loadingDetail, setLoadingDetail] = useState(false);
+  // UI-006: detail gagal dimuat dulu diam-diam (daftar produk kosong,
+  // tombol cetak tetap aktif). detailError menampilkan pesan + retry dan
+  // mematikan tombol cetak/bagikan.
+  const [detailError, setDetailError] = useState(false);
   const [updatingProof, setUpdatingProof] = useState(false);
 
   const handleUpdateProof = async (saleId: string, newUrl: string | null) => {
@@ -172,7 +188,13 @@ export const TransactionHistoryScreen: React.FC = () => {
     async (pageNum = 1, resetList = true, isSilent = false) => {
       if (!isSilent) {
         if (pageNum === 1) {
-          resetList ? setLoading(true) : setRefreshing(true);
+          // UI-104: spinner fullscreen hanya di muat pertama; sesudahnya
+          // daftar lama dipertahankan + indikator kecil.
+          if (resetList && !hasLoadedRef.current) {
+            setLoading(true);
+          } else {
+            setRefreshing(true);
+          }
         } else {
           setLoadingMore(true);
         }
@@ -193,6 +215,8 @@ export const TransactionHistoryScreen: React.FC = () => {
 
         if (res.success && res.data) {
           const newSales = (res.data as any).sales || res.data;
+          setLoadError(false);
+          hasLoadedRef.current = true;
           if (resetList || pageNum === 1) {
             setSales(Array.isArray(newSales) ? newSales : []);
           } else {
@@ -202,9 +226,12 @@ export const TransactionHistoryScreen: React.FC = () => {
           if (pagination) {
             setTotalPages(pagination.totalPages || 1);
           }
+        } else {
+          setLoadError(true);
         }
       } catch (e) {
         console.warn('[TRANSACTIONS] Error:', e);
+        setLoadError(true);
       } finally {
         setLoading(false);
         setRefreshing(false);
@@ -213,6 +240,14 @@ export const TransactionHistoryScreen: React.FC = () => {
     },
     [filters, activeCustomerId]
   );
+
+  // UI-104: debounce pencarian 400ms (pola yang sama dipakai POS).
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setFilters((f) => (f.search === searchInput ? f : { ...f, search: searchInput }));
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [searchInput]);
 
   useEffect(() => {
     setPage(1);
@@ -262,6 +297,7 @@ export const TransactionHistoryScreen: React.FC = () => {
       dateTo: null,
       sortOrder: 'desc',
     };
+    setSearchInput('');
     setPendingFilters(empty);
     setFilters(empty);
     setShowFilter(false);
@@ -271,13 +307,17 @@ export const TransactionHistoryScreen: React.FC = () => {
     setSelectedSale(sale);
     setShowDetail(true);
     setLoadingDetail(true);
+    setDetailError(false);
     try {
       const res = await salesService.getSaleById(sale.id);
       if (res.success && res.data) {
         setSelectedSale(res.data);
+      } else {
+        setDetailError(true);
       }
     } catch (e) {
       console.warn('[DETAIL] Error:', e);
+      setDetailError(true);
     } finally {
       setLoadingDetail(false);
     }
@@ -340,22 +380,27 @@ export const TransactionHistoryScreen: React.FC = () => {
         onPress={() => openDetail(item)} 
         activeOpacity={0.7}
         style={[styles.tableRow, isEven && styles.tableRowEven]}
+        accessible
+        accessibilityRole="button"
+        accessibilityLabel={`Detail transaksi ${item.invoiceNumber}, ${item.customer?.name || 'Umum'}, total Rp ${item.grandTotal.toLocaleString('id-ID')}, status ${status.label}`}
       >
-        <Text style={[styles.tableCell, { flex: 1.2 }]} numberOfLines={1}>
+        <Text style={[styles.tableCell, { flex: 1.4 }]} numberOfLines={1}>
           {new Date(item.createdAt || item.saleDate).toLocaleDateString('id-ID', {
-            day: '2-digit', month: '2-digit', year: '2-digit'
+            day: '2-digit', month: '2-digit', year: '2-digit', timeZone: 'Asia/Makassar',
           })}
         </Text>
-        <Text style={[styles.tableCell, { flex: 2.2, fontWeight: 'bold' }]} numberOfLines={1}>
+        {/* UI-106: nomor invoice dipotong tengah (ellipsizeMode middle)
+            supaya ujung tanggal + nomor urut tetap terbaca di 360px. */}
+        <Text style={[styles.tableCell, { flex: 2.6, fontWeight: 'bold' }]} numberOfLines={1} ellipsizeMode="middle">
           {item.invoiceNumber}
         </Text>
-        <Text style={[styles.tableCell, { flex: 2.6 }]} numberOfLines={1}>
+        <Text style={[styles.tableCell, { flex: 1.9 }]} numberOfLines={1}>
           {item.customer?.name || 'Umum'}
         </Text>
-        <Text style={[styles.tableCell, { flex: 2.5, textAlign: 'right' }]} numberOfLines={1}>
+        <Text style={[styles.tableCell, { flex: 2.3, textAlign: 'right' }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
           {item.grandTotal.toLocaleString('id-ID')}
         </Text>
-        <View style={{ flex: 1.5, alignItems: 'center', justifyContent: 'center' }}>
+        <View style={{ flex: 1.8, alignItems: 'center', justifyContent: 'center' }}>
           <View style={[styles.statusBadgeSm, { backgroundColor: status.bg }]}>
             <Text style={[styles.statusTextSm, { color: status.color }]}>{status.label}</Text>
           </View>
@@ -374,11 +419,19 @@ export const TransactionHistoryScreen: React.FC = () => {
             style={styles.searchInput}
             placeholder="Cari invoice / pelanggan..."
             placeholderTextColor={Colors.textTertiary}
-            value={filters.search}
-            onChangeText={(t) => setFilters((f) => ({ ...f, search: t }))}
+            value={searchInput}
+            onChangeText={setSearchInput}
+            returnKeyType="search"
+            accessibilityLabel="Cari invoice atau pelanggan"
           />
-          {filters.search ? (
-            <TouchableOpacity onPress={() => setFilters((f) => ({ ...f, search: '' }))}>
+          {searchInput ? (
+            <TouchableOpacity
+              onPress={() => { setSearchInput(''); setFilters((f) => ({ ...f, search: '' })); }}
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              accessible
+              accessibilityRole="button"
+              accessibilityLabel="Hapus pencarian"
+            >
               <Ionicons name="close-circle" size={18} color={Colors.textTertiary} />
             </TouchableOpacity>
           ) : null}
@@ -389,6 +442,10 @@ export const TransactionHistoryScreen: React.FC = () => {
             setPendingFilters(filters);
             setShowFilter(true);
           }}
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          accessible
+          accessibilityRole="button"
+          accessibilityLabel="Filter transaksi"
         >
           <Ionicons
             name="options-outline"
@@ -440,11 +497,11 @@ export const TransactionHistoryScreen: React.FC = () => {
         <View style={styles.tableContainer}>
           {/* Header Tabel */}
           <View style={styles.tableHeader}>
-            <Text style={[styles.tableHeaderText, { flex: 1.2 }]}>Tgl</Text>
-            <Text style={[styles.tableHeaderText, { flex: 2.2 }]}>No. Ref</Text>
-            <Text style={[styles.tableHeaderText, { flex: 2.6 }]}>Pelanggan</Text>
-            <Text style={[styles.tableHeaderText, { flex: 2.5, textAlign: 'right' }]}>Total (Rp)</Text>
-            <Text style={[styles.tableHeaderText, { flex: 1.5, textAlign: 'center' }]}>Status</Text>
+            <Text style={[styles.tableHeaderText, { flex: 1.4 }]}>Tgl</Text>
+            <Text style={[styles.tableHeaderText, { flex: 2.6 }]}>No. Ref</Text>
+            <Text style={[styles.tableHeaderText, { flex: 1.9 }]}>Pelanggan</Text>
+            <Text style={[styles.tableHeaderText, { flex: 2.3, textAlign: 'right' }]}>Total (Rp)</Text>
+            <Text style={[styles.tableHeaderText, { flex: 1.8, textAlign: 'center' }]}>Status</Text>
           </View>
           
           <FlatList
@@ -474,27 +531,50 @@ export const TransactionHistoryScreen: React.FC = () => {
               ) : null
             }
             ListEmptyComponent={
-              <View style={styles.emptyBox}>
-                <Ionicons name="receipt-outline" size={48} color={Colors.textTertiary} />
-                <Text style={styles.emptyTitle}>Belum ada transaksi</Text>
-                <Text style={styles.emptyDesc}>
-                  {hasActiveFilters
-                    ? 'Tidak ada transaksi sesuai filter yang dipilih.'
-                    : 'Transaksi yang sudah dilakukan akan tampil di sini.'}
-                </Text>
-              </View>
+              loadError ? (
+                <View style={styles.emptyBox}>
+                  <Ionicons name="cloud-offline-outline" size={48} color={Colors.textTertiary} />
+                  <Text style={styles.emptyTitle}>Gagal memuat transaksi</Text>
+                  <Text style={styles.emptyDesc}>Periksa koneksi internet, lalu coba lagi.</Text>
+                  <GradientButton
+                    title="Coba Lagi"
+                    onPress={() => { setPage(1); fetchSales(1, true); }}
+                    size="sm"
+                    style={{ marginTop: Spacing.sm }}
+                  />
+                </View>
+              ) : (
+                <View style={styles.emptyBox}>
+                  <Ionicons name="receipt-outline" size={48} color={Colors.textTertiary} />
+                  <Text style={styles.emptyTitle}>Belum ada transaksi</Text>
+                  <Text style={styles.emptyDesc}>
+                    {hasActiveFilters
+                      ? 'Tidak ada transaksi sesuai filter yang dipilih.'
+                      : 'Transaksi yang sudah dilakukan akan tampil di sini.'}
+                  </Text>
+                </View>
+              )
             }
           />
         </View>
       )}
 
       {/* ── FILTER MODAL ── */}
-      <Modal visible={showFilter} animationType="slide" transparent>
-        <View style={styles.filterOverlay}>
-          <GlassCard padding={0} intensity={70} style={styles.filterSheet}>
+      <Modal visible={showFilter} animationType="slide" transparent onRequestClose={() => setShowFilter(false)}>
+        {/* UI-007 (kat. A): tap area gelap menutup sheet filter. */}
+        <TouchableWithoutFeedback onPress={() => setShowFilter(false)}>
+          <View style={styles.filterOverlay}>
+            <TouchableWithoutFeedback>
+              <GlassCard padding={0} intensity={70} style={styles.filterSheet}>
             <View style={styles.filterHeader}>
               <Text style={styles.filterTitle}>Filter Transaksi</Text>
-              <TouchableOpacity onPress={() => setShowFilter(false)}>
+              <TouchableOpacity
+                onPress={() => setShowFilter(false)}
+                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                accessible
+                accessibilityRole="button"
+                accessibilityLabel="Tutup filter"
+              >
                 <Ionicons name="close" size={24} color={Colors.textPrimary} />
               </TouchableOpacity>
             </View>
@@ -503,7 +583,7 @@ export const TransactionHistoryScreen: React.FC = () => {
               {/* Status */}
               <Text style={styles.filterLabel}>Status Transaksi</Text>
               <View style={styles.filterChips}>
-                {(['', 'COMPLETED', 'PENDING', 'CANCELLED'] as const).map((s) => (
+                {(['', 'COMPLETED', 'PENDING', 'CANCELLED', 'RETURN'] as const).map((s) => (
                   <TouchableOpacity
                     key={s}
                     style={[
@@ -527,7 +607,7 @@ export const TransactionHistoryScreen: React.FC = () => {
               {/* Metode Pembayaran */}
               <Text style={styles.filterLabel}>Metode Pembayaran</Text>
               <View style={styles.filterChips}>
-                {(['', 'CASH', 'TRANSFER', 'CREDIT', 'QRIS'] as const).map((m) => (
+                {(['', 'CASH', 'TRANSFER', 'CREDIT', 'DEBIT_CARD', 'QRIS'] as const).map((m) => (
                   <TouchableOpacity
                     key={m}
                     style={[
@@ -608,21 +688,36 @@ export const TransactionHistoryScreen: React.FC = () => {
               <View style={{ height: 8 }} />
               <GradientButton title="Terapkan Filter" onPress={applyFilters} variant="primary" fullWidth />
             </View>
-          </GlassCard>
-        </View>
+              </GlassCard>
+            </TouchableWithoutFeedback>
+          </View>
+        </TouchableWithoutFeedback>
       </Modal>
 
       {/* ── DETAIL / INVOICE MODAL ── */}
-      <Modal visible={showDetail} animationType="slide">
+      <Modal visible={showDetail} animationType="slide" onRequestClose={() => setShowDetail(false)}>
         <SafeAreaView style={styles.detailContainer}>
           <View style={styles.detailHeader}>
-            <TouchableOpacity onPress={() => setShowDetail(false)}>
+            <TouchableOpacity
+              onPress={() => setShowDetail(false)}
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              accessible
+              accessibilityRole="button"
+              accessibilityLabel="Kembali ke riwayat"
+            >
               <Ionicons name="arrow-back" size={24} color={Colors.textPrimary} />
             </TouchableOpacity>
             <Text style={styles.detailHeaderTitle}>Detail Transaksi</Text>
             {selectedSale && (
-              <TouchableOpacity onPress={() => shareInvoicePdf(selectedSale)}>
-                <Ionicons name="share-social-outline" size={24} color={Colors.primaryStart} />
+              <TouchableOpacity
+                onPress={() => shareInvoicePdf(selectedSale)}
+                disabled={detailError}
+                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                accessible
+                accessibilityRole="button"
+                accessibilityLabel="Bagikan PDF invoice"
+              >
+                <Ionicons name="share-social-outline" size={24} color={detailError ? Colors.textTertiary : Colors.primaryStart} />
               </TouchableOpacity>
             )}
           </View>
@@ -630,6 +725,18 @@ export const TransactionHistoryScreen: React.FC = () => {
           {loadingDetail ? (
             <View style={styles.loadingBox}>
               <ActivityIndicator size="large" color={Colors.primaryStart} />
+            </View>
+          ) : detailError ? (
+            <View style={styles.emptyBox}>
+              <Ionicons name="cloud-offline-outline" size={48} color={Colors.textTertiary} />
+              <Text style={styles.emptyTitle}>Gagal memuat detail</Text>
+              <Text style={styles.emptyDesc}>Detail transaksi tidak bisa dimuat. Periksa koneksi, lalu coba lagi.</Text>
+              <GradientButton
+                title="Coba Lagi"
+                onPress={() => selectedSale && openDetail(selectedSale)}
+                size="sm"
+                style={{ marginTop: Spacing.sm }}
+              />
             </View>
           ) : selectedSale ? (
             <ScrollView style={{ flex: 1 }} contentContainerStyle={[styles.detailContent, { flexGrow: 1 }]}>
@@ -819,6 +926,7 @@ export const TransactionHistoryScreen: React.FC = () => {
                 <GradientButton
                   title="Cetak Struk / PDF"
                   onPress={() => printInvoice(selectedSale)}
+                  disabled={detailError}
                   variant="success"
                   fullWidth
                   icon={<Ionicons name="print-outline" size={18} color="#fff" />}
@@ -826,6 +934,7 @@ export const TransactionHistoryScreen: React.FC = () => {
                 <GradientButton
                   title="Bagikan PDF Invoice"
                   onPress={() => shareInvoicePdf(selectedSale)}
+                  disabled={detailError}
                   variant="primary"
                   fullWidth
                   icon={<Ionicons name="share-social-outline" size={18} color="#fff" />}
@@ -931,11 +1040,11 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.surface,
   },
   tableCell: {
-    fontSize: 12,
+    fontSize: 11,
     color: Colors.textPrimary,
   },
   statusBadgeSm: {
-    paddingHorizontal: 6,
+    paddingHorizontal: 4,
     paddingVertical: 2,
     borderRadius: 4,
     alignItems: 'center',
@@ -1036,7 +1145,7 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
   },
   detailLabel: { fontSize: FontSize.sm, color: Colors.textTertiary },
-  detailValue: { fontSize: FontSize.sm, fontWeight: FontWeight.semibold, color: Colors.textPrimary },
+  detailValue: { fontSize: FontSize.sm, fontWeight: FontWeight.semibold, color: Colors.textPrimary, flex: 1, flexShrink: 1, textAlign: 'right' },
   itemsLabel: {
     fontSize: FontSize.sm,
     fontWeight: FontWeight.bold,
@@ -1050,7 +1159,7 @@ const styles = StyleSheet.create({
   itemCode: { fontSize: 10, color: Colors.textTertiary, marginTop: 2 },
   itemQty: { fontSize: FontSize.xs, color: Colors.textSecondary, marginTop: 4 },
   itemDiscount: { fontSize: FontSize.xs, color: Colors.error, marginTop: 2 },
-  itemSubtotal: { fontSize: FontSize.md, fontWeight: FontWeight.bold, color: Colors.success },
+  itemSubtotal: { fontSize: FontSize.md, fontWeight: FontWeight.bold, color: Colors.success, flexShrink: 1, textAlign: 'right' },
   summaryCard: { gap: 4 },
   grandTotalRow: {
     borderTopWidth: 1,

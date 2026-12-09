@@ -19,6 +19,8 @@ import {
   Animated,
   Dimensions,
   Linking,
+  KeyboardAvoidingView,
+  Platform,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -32,6 +34,7 @@ import { GlassCard } from '../components/ui';
 import api from '../services/api';
 import { AppToast } from '../utils/toast';
 import { buildMapHtml } from '../utils/fleetMapHtml';
+import { formatDate, formatDateTime } from '../utils/formatters';
 import { useAuthStore } from '../stores/auth.store';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
@@ -131,6 +134,10 @@ const VehicleFormModal: React.FC<{
   const [driverName, setDriverName] = useState('');
   const [driverPhone, setDriverPhone] = useState('');
   const [status, setStatus] = useState<string>('ACTIVE');
+  // UI-143 (kat. C): error validasi dulu hanya lewat toast (jauh dari
+  // field). Sekarang tampil juga tepat di bawah field yang salah.
+  const [plateError, setPlateError] = useState('');
+  const [driverError, setDriverError] = useState('');
 
   const TYPES = ['TRUCK', 'PICKUP', 'MOTOR', 'VAN', 'OTHER'];
   const STATUSES = ['ACTIVE', 'IDLE', 'MAINTENANCE', 'OFF'];
@@ -153,15 +160,26 @@ const VehicleFormModal: React.FC<{
       setDriverPhone('');
       setStatus('ACTIVE');
     }
+    setPlateError('');
+    setDriverError('');
   }, [vehicle, visible]);
 
   const handleSubmit = () => {
+    let valid = true;
     if (!plateNumber.trim()) {
-      AppToast.error('Peringatan', 'Nomor plat wajib diisi.');
-      return;
+      setPlateError('Nomor plat wajib diisi.');
+      valid = false;
+    } else {
+      setPlateError('');
     }
     if (!driverName.trim()) {
-      AppToast.error('Peringatan', 'Nama sopir wajib diisi.');
+      setDriverError('Nama sopir wajib diisi.');
+      valid = false;
+    } else {
+      setDriverError('');
+    }
+    if (!valid) {
+      AppToast.error('Peringatan', 'Lengkapi field yang wajib diisi.');
       return;
     }
     onSave({
@@ -182,22 +200,42 @@ const VehicleFormModal: React.FC<{
           <View style={fmStyles.sheetHandle} />
           <View style={fmStyles.sheetHeader}>
             <Text style={fmStyles.sheetTitle}>{vehicle ? 'Edit Armada' : 'Tambah Armada Baru'}</Text>
-            <TouchableOpacity onPress={onClose}>
+            <TouchableOpacity
+              onPress={onClose}
+              hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+              accessibilityRole="button"
+              accessibilityLabel="Tutup formulir armada"
+            >
               <Ionicons name="close" size={24} color={Colors.textSecondary} />
             </TouchableOpacity>
           </View>
 
-          <ScrollView style={fmStyles.form} contentContainerStyle={{ flexGrow: 1, paddingBottom: 24 }} showsVerticalScrollIndicator={false}>
+          {/* UI-142 (kat. B): KeyboardAvoidingView — keyboard tidak lagi
+              menutupi input bawah & tombol Simpan di form armada. */}
+          <KeyboardAvoidingView
+            style={{ flex: 1 }}
+            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          >
+          <ScrollView
+            style={fmStyles.form}
+            contentContainerStyle={{ flexGrow: 1, paddingBottom: 24 }}
+            showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+          >
             {/* Plate Number */}
             <Text style={fmStyles.label}>Nomor Plat *</Text>
             <TextInput
-              style={fmStyles.input}
+              style={[fmStyles.input, !!plateError && fmStyles.inputError]}
               value={plateNumber}
-              onChangeText={setPlateNumber}
+              onChangeText={(v) => { setPlateNumber(v); if (plateError) setPlateError(''); }}
               placeholder="Contoh: DD 1234 AB"
               placeholderTextColor={Colors.textMuted}
               autoCapitalize="characters"
+              autoCorrect={false}
+              returnKeyType="next"
+              accessibilityLabel="Nomor plat kendaraan"
             />
+            {!!plateError && <Text style={fmStyles.fieldError}>{plateError}</Text>}
 
             {/* Vehicle Type */}
             <Text style={fmStyles.label}>Jenis Kendaraan</Text>
@@ -207,6 +245,9 @@ const VehicleFormModal: React.FC<{
                   key={t}
                   style={[fmStyles.chip, vehicleType === t && fmStyles.chipActive]}
                   onPress={() => setVehicleType(t)}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: vehicleType === t }}
+                  accessibilityLabel={`Jenis kendaraan ${t}`}
                 >
                   <Text style={[fmStyles.chipText, vehicleType === t && fmStyles.chipTextActive]}>{t}</Text>
                 </TouchableOpacity>
@@ -223,6 +264,10 @@ const VehicleFormModal: React.FC<{
                   onChangeText={setBrand}
                   placeholder="Mitsubishi, Isuzu..."
                   placeholderTextColor={Colors.textMuted}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  returnKeyType="next"
+                  accessibilityLabel="Merek kendaraan"
                 />
               </View>
               <View style={{ flex: 1, marginLeft: 8 }}>
@@ -235,6 +280,8 @@ const VehicleFormModal: React.FC<{
                   placeholderTextColor={Colors.textMuted}
                   keyboardType="numeric"
                   maxLength={4}
+                  returnKeyType="next"
+                  accessibilityLabel="Tahun kendaraan"
                 />
               </View>
             </View>
@@ -242,12 +289,17 @@ const VehicleFormModal: React.FC<{
             {/* Driver Name */}
             <Text style={fmStyles.label}>Nama Sopir *</Text>
             <TextInput
-              style={fmStyles.input}
+              style={[fmStyles.input, !!driverError && fmStyles.inputError]}
               value={driverName}
-              onChangeText={setDriverName}
+              onChangeText={(v) => { setDriverName(v); if (driverError) setDriverError(''); }}
               placeholder="Nama lengkap sopir"
               placeholderTextColor={Colors.textMuted}
+              autoCapitalize="words"
+              autoCorrect={false}
+              returnKeyType="next"
+              accessibilityLabel="Nama sopir"
             />
+            {!!driverError && <Text style={fmStyles.fieldError}>{driverError}</Text>}
 
             {/* Driver Phone */}
             <Text style={fmStyles.label}>No. HP Sopir</Text>
@@ -258,6 +310,8 @@ const VehicleFormModal: React.FC<{
               placeholder="08xx-xxxx-xxxx"
               placeholderTextColor={Colors.textMuted}
               keyboardType="phone-pad"
+              returnKeyType="done"
+              accessibilityLabel="Nomor HP sopir"
             />
 
             {/* Status */}
@@ -273,6 +327,9 @@ const VehicleFormModal: React.FC<{
                       status === s && { backgroundColor: cfg.color + '20', borderColor: cfg.color },
                     ]}
                     onPress={() => setStatus(s)}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: status === s }}
+                    accessibilityLabel={`Status armada ${cfg.label}`}
                   >
                     <Text style={[fmStyles.chipText, status === s && { color: cfg.color }]}>
                       {cfg.label}
@@ -287,6 +344,8 @@ const VehicleFormModal: React.FC<{
               style={[fmStyles.saveBtn, saving && { opacity: 0.6 }]}
               onPress={handleSubmit}
               disabled={saving}
+              accessibilityRole="button"
+              accessibilityLabel={vehicle ? 'Simpan perubahan armada' : 'Tambahkan armada'}
             >
               {saving ? (
                 <ActivityIndicator size="small" color="#fff" />
@@ -297,6 +356,7 @@ const VehicleFormModal: React.FC<{
 
             <View style={{ height: 40 }} />
           </ScrollView>
+          </KeyboardAvoidingView>
         </View>
       </View>
     </Modal>
@@ -322,6 +382,11 @@ export const FleetTrackingScreen: React.FC = () => {
   const [editingVehicle, setEditingVehicle] = useState<FleetVehicle | null>(null);
   const [saving, setSaving] = useState(false);
   const [activeTab, setActiveTab] = useState<'map' | 'list'>('map');
+  // UI-144 (kat. D): peta WebView dulu gagal diam — peta kosong tanpa
+  // penjelasan saat tile/script gagal dimuat. Sekarang ada banner error +
+  // tombol muat ulang peta.
+  const [mapError, setMapError] = useState(false);
+  const [webViewKey, setWebViewKey] = useState(0);
 
   // Location tracking state
   const [locationPermission, setLocationPermission] = useState<'granted' | 'denied' | 'pending'>('pending');
@@ -684,7 +749,13 @@ export const FleetTrackingScreen: React.FC = () => {
     return (
       <SafeAreaView style={styles.container}>
         <View style={styles.header}>
-          <TouchableOpacity onPress={() => navigation.goBack()} style={{ padding: 4 }}>
+          <TouchableOpacity
+            onPress={() => navigation.goBack()}
+            style={{ padding: 12 }}
+            hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+            accessibilityRole="button"
+            accessibilityLabel="Kembali"
+          >
             <Ionicons name="arrow-back" size={24} color={Colors.textPrimary} />
           </TouchableOpacity>
           <Text style={styles.headerTitle}>TRACKING ARMADA</Text>
@@ -703,7 +774,13 @@ export const FleetTrackingScreen: React.FC = () => {
     <SafeAreaView style={styles.container}>
       {/* Header */}
       <View style={styles.header}>
-        <TouchableOpacity onPress={() => navigation.goBack()} style={{ padding: 4 }}>
+        <TouchableOpacity
+          onPress={() => navigation.goBack()}
+          style={{ padding: 12 }}
+          hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+          accessibilityRole="button"
+          accessibilityLabel="Kembali"
+        >
           <Ionicons name="arrow-back" size={24} color={Colors.textPrimary} />
         </TouchableOpacity>
         <View style={{ flex: 1, marginLeft: 8 }}>
@@ -717,7 +794,13 @@ export const FleetTrackingScreen: React.FC = () => {
         </View>
         <View style={{ flexDirection: 'row', gap: 8 }}>
           {trackingVehicleId && (
-            <TouchableOpacity onPress={stopTracking} style={styles.stopTrackingBtn}>
+            <TouchableOpacity
+              onPress={stopTracking}
+              style={styles.stopTrackingBtn}
+              hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+              accessibilityRole="button"
+              accessibilityLabel="Berhenti tracking GPS"
+            >
               <Ionicons name="stop-circle-outline" size={18} color={Colors.error} />
             </TouchableOpacity>
           )}
@@ -725,6 +808,9 @@ export const FleetTrackingScreen: React.FC = () => {
             <TouchableOpacity
               onPress={() => { setEditingVehicle(null); setShowForm(true); }}
               style={styles.addBtn}
+              hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+              accessibilityRole="button"
+              accessibilityLabel="Tambah armada baru"
             >
               <Ionicons name="add" size={22} color="#fff" />
             </TouchableOpacity>
@@ -768,6 +854,9 @@ export const FleetTrackingScreen: React.FC = () => {
         <TouchableOpacity
           style={[styles.tab, activeTab === 'map' && styles.tabActive]}
           onPress={() => setActiveTab('map')}
+          accessibilityRole="tab"
+          accessibilityState={{ selected: activeTab === 'map' }}
+          accessibilityLabel="Tab peta armada"
         >
           <Ionicons name="map-outline" size={16} color={activeTab === 'map' ? Colors.primaryStart : Colors.textTertiary} />
           <Text style={[styles.tabText, activeTab === 'map' && styles.tabTextActive]}>Peta</Text>
@@ -775,6 +864,9 @@ export const FleetTrackingScreen: React.FC = () => {
         <TouchableOpacity
           style={[styles.tab, activeTab === 'list' && styles.tabActive]}
           onPress={() => setActiveTab('list')}
+          accessibilityRole="tab"
+          accessibilityState={{ selected: activeTab === 'list' }}
+          accessibilityLabel={`Tab daftar armada, ${vehicles.length} kendaraan`}
         >
           <Ionicons name="list-outline" size={16} color={activeTab === 'list' ? Colors.primaryStart : Colors.textTertiary} />
           <Text style={[styles.tabText, activeTab === 'list' && styles.tabTextActive]}>
@@ -787,14 +879,32 @@ export const FleetTrackingScreen: React.FC = () => {
       {activeTab === 'map' && (
         <View style={{ flex: 1 }}>
           <WebView
+            key={webViewKey}
             ref={webViewRef}
             source={{ html: mapHtml }}
             style={styles.map}
             javaScriptEnabled
             domStorageEnabled
             originWhitelist={['https://*']}
-            onError={(e) => console.warn('[FleetTracking] WebView error:', e.nativeEvent)}
+            onLoad={() => setMapError(false)}
+            onError={(e) => { console.warn('[FleetTracking] WebView error:', e.nativeEvent); setMapError(true); }}
           />
+          {/* UI-144 (kat. D): peta gagal dimuat — overlay error + muat ulang. */}
+          {mapError && (
+            <View style={styles.mapErrorOverlay}>
+              <Ionicons name="map-outline" size={40} color={Colors.textTertiary} />
+              <Text style={styles.mapErrorTitle}>Peta Gagal Dimuat</Text>
+              <Text style={styles.mapErrorDesc}>Periksa koneksi internet, lalu muat ulang peta.</Text>
+              <TouchableOpacity
+                style={styles.mapRetryBtn}
+                onPress={() => { setMapError(false); setWebViewKey((k) => k + 1); }}
+                accessibilityRole="button"
+                accessibilityLabel="Muat ulang peta"
+              >
+                <Text style={styles.mapRetryBtnText}>Muat Ulang Peta</Text>
+              </TouchableOpacity>
+            </View>
+          )}
           {/* Floating vehicle quick-select list */}
           {vehicles.filter((v) => v.lastLocation).length > 0 && (
             <View style={styles.mapVehicleList}>
@@ -811,6 +921,8 @@ export const FleetTrackingScreen: React.FC = () => {
                           styles.mapVehicleChip,
                           isTracking && { borderColor: cfg.color, backgroundColor: cfg.bg },
                         ]}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Armada ${v.plateNumber}, status ${cfg.label}${isTracking ? ', sedang tracking' : ''}`}
                         onPress={() => {
                           if (isTracking) {
                             stopTracking();
@@ -912,12 +1024,12 @@ export const FleetTrackingScreen: React.FC = () => {
                     </View>
                     <View style={{ flex: 1 }}>
                       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                        <Text style={styles.vehiclePlate}>{vehicle.plateNumber}</Text>
+                        <Text style={styles.vehiclePlate} numberOfLines={1}>{vehicle.plateNumber}</Text>
                         {isTracking && (
                           <Animated.View style={[styles.trackingDot, { transform: [{ scale: pulseAnim }] }]} />
                         )}
                       </View>
-                      <Text style={styles.vehicleType}>
+                      <Text style={styles.vehicleType} numberOfLines={1}>
                         {vehicle.vehicleType}
                         {vehicle.brand ? ` • ${vehicle.brand}` : ''}
                         {vehicle.year ? ` ${vehicle.year}` : ''}
@@ -939,13 +1051,13 @@ export const FleetTrackingScreen: React.FC = () => {
                     <View style={styles.detailRow}>
                       <Ionicons name="person-outline" size={14} color={Colors.textTertiary} />
                       <Text style={styles.detailLabel}>Sopir:</Text>
-                      <Text style={styles.detailValue}>{vehicle.driverName}</Text>
+                      <Text style={styles.detailValue} numberOfLines={1}>{vehicle.driverName}</Text>
                     </View>
                     {vehicle.driverPhone && (
                       <View style={styles.detailRow}>
                         <Ionicons name="call-outline" size={14} color={Colors.textTertiary} />
                         <Text style={styles.detailLabel}>HP:</Text>
-                        <Text style={styles.detailValue}>{vehicle.driverPhone}</Text>
+                        <Text style={styles.detailValue} numberOfLines={1}>{vehicle.driverPhone}</Text>
                       </View>
                     )}
 
@@ -963,13 +1075,11 @@ export const FleetTrackingScreen: React.FC = () => {
                         <View style={styles.detailRow}>
                           <Ionicons name="time-outline" size={14} color={Colors.textTertiary} />
                           <Text style={styles.detailLabel}>Update:</Text>
-                          <Text style={styles.detailValue}>
-                            {new Date(vehicle.lastLocation.updatedAt).toLocaleString('id-ID', {
-                              day: '2-digit',
-                              month: 'short',
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            })}
+                          {/* UI-145 (kat. E/D): tanggal memakai formatDateTime
+                              (guard + zona WITA) — dulu toLocaleString tanpa
+                              guard bisa tampil "Invalid Date". */}
+                          <Text style={styles.detailValue} numberOfLines={1}>
+                            {formatDateTime(vehicle.lastLocation.updatedAt)}
                           </Text>
                         </View>
                       </>
@@ -981,12 +1091,8 @@ export const FleetTrackingScreen: React.FC = () => {
                     <View style={styles.detailRow}>
                       <Ionicons name="calendar-outline" size={14} color={Colors.textTertiary} />
                       <Text style={styles.detailLabel}>Terdaftar:</Text>
-                      <Text style={styles.detailValue}>
-                        {new Date(vehicle.registeredAt).toLocaleDateString('id-ID', {
-                          day: 'numeric',
-                          month: 'long',
-                          year: 'numeric',
-                        })}
+                      <Text style={styles.detailValue} numberOfLines={1}>
+                        {formatDate(vehicle.registeredAt)}
                       </Text>
                     </View>
 
@@ -999,6 +1105,8 @@ export const FleetTrackingScreen: React.FC = () => {
                           { backgroundColor: Colors.success + '15', borderColor: Colors.success + '40' },
                           !canTrack && { opacity: 0.45 },
                         ]}
+                        accessibilityRole="button"
+                        accessibilityLabel={isTracking ? `Berhenti GPS armada ${vehicle.plateNumber}` : `Mulai GPS armada ${vehicle.plateNumber}`}
                         onPress={() => {
                           if (isTracking) {
                             stopTracking();
@@ -1019,6 +1127,8 @@ export const FleetTrackingScreen: React.FC = () => {
 
                       <TouchableOpacity
                         style={[styles.actionBtn, { backgroundColor: Colors.info + '15', borderColor: Colors.info + '40' }]}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Lihat armada ${vehicle.plateNumber} di peta`}
                         onPress={() => {
                           setActiveTab('map');
                         }}
@@ -1030,6 +1140,8 @@ export const FleetTrackingScreen: React.FC = () => {
                       {isSuperAdmin && (
                         <TouchableOpacity
                           style={[styles.actionBtn, { backgroundColor: Colors.warning + '15', borderColor: Colors.warning + '40' }]}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Edit armada ${vehicle.plateNumber}`}
                           onPress={() => {
                             setEditingVehicle(vehicle);
                             setShowForm(true);
@@ -1043,6 +1155,8 @@ export const FleetTrackingScreen: React.FC = () => {
                       {isSuperAdmin && (
                         <TouchableOpacity
                           style={[styles.actionBtn, { backgroundColor: Colors.error + '15', borderColor: Colors.error + '40' }]}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Hapus armada ${vehicle.plateNumber}`}
                           onPress={() => handleDeleteVehicle(vehicle)}
                         >
                           <Ionicons name="trash-outline" size={16} color={Colors.error} />
@@ -1192,7 +1306,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
-    paddingVertical: 10,
+    paddingVertical: 12,
+    minHeight: 48,
     borderBottomWidth: 2,
     borderBottomColor: 'transparent',
   },
@@ -1210,6 +1325,44 @@ const styles = StyleSheet.create({
   map: {
     flex: 1,
   },
+  // UI-144 (kat. D): overlay error peta WebView.
+  mapErrorOverlay: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    left: 0,
+    right: 0,
+    backgroundColor: Colors.background,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: Spacing.sm,
+    padding: Spacing.xl,
+  },
+  mapErrorTitle: {
+    fontSize: FontSize.lg,
+    fontWeight: FontWeight.bold,
+    color: Colors.textPrimary,
+    marginTop: Spacing.sm,
+  },
+  mapErrorDesc: {
+    fontSize: FontSize.sm,
+    color: Colors.textSecondary,
+    textAlign: 'center',
+    lineHeight: 20,
+  },
+  mapRetryBtn: {
+    marginTop: Spacing.md,
+    backgroundColor: Colors.primaryStart,
+    paddingHorizontal: Spacing.xl,
+    paddingVertical: Spacing.md,
+    minHeight: 48,
+    borderRadius: BorderRadius.md,
+  },
+  mapRetryBtnText: {
+    color: '#fff',
+    fontSize: FontSize.sm,
+    fontWeight: FontWeight.bold,
+  },
   mapVehicleList: {
     position: 'absolute',
     bottom: 16,
@@ -1223,7 +1376,8 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.surface,
     borderRadius: BorderRadius.full,
     paddingHorizontal: 12,
-    paddingVertical: 6,
+    paddingVertical: 8,
+    minHeight: 36,
     marginRight: 6,
     borderWidth: 1.5,
     borderColor: Colors.border,
@@ -1316,6 +1470,7 @@ const styles = StyleSheet.create({
     fontSize: FontSize.xs,
     fontWeight: FontWeight.medium,
     color: Colors.textSecondary,
+    flexShrink: 1,
   },
   noLocText: {
     fontSize: FontSize.xs,
@@ -1335,7 +1490,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 4,
     paddingHorizontal: 10,
-    paddingVertical: 6,
+    paddingVertical: 8,
+    minHeight: 40,
     borderRadius: BorderRadius.sm,
     borderWidth: 1,
   },
@@ -1451,6 +1607,15 @@ const fmStyles = StyleSheet.create({
     fontSize: FontSize.md,
     color: Colors.textPrimary,
   },
+  // UI-143 (kat. C): field error + pesan inline di bawah field.
+  inputError: {
+    borderColor: Colors.error,
+  },
+  fieldError: {
+    fontSize: 11,
+    color: Colors.error,
+    marginTop: 4,
+  },
   chipRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -1459,7 +1624,8 @@ const fmStyles = StyleSheet.create({
   },
   chip: {
     paddingHorizontal: 12,
-    paddingVertical: 6,
+    paddingVertical: 8,
+    minHeight: 36,
     borderRadius: BorderRadius.full,
     backgroundColor: Colors.background,
     borderWidth: 1.5,

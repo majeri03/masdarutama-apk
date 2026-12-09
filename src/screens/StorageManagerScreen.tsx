@@ -15,6 +15,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { Colors, BorderRadius, Spacing, FontSize, FontWeight, Shadow } from '../constants/theme';
 import { GlassCard, GradientButton } from '../components/ui';
 import { storageService, StorageStatsData, StorageCleanupTarget, CLEANUP_ALL_DAYS } from '../services/storage.service';
+import { quotaStatusFor } from '../utils/displayGuards';
 import { AppToast } from '../utils/toast';
 
 /**
@@ -36,16 +37,23 @@ export const StorageManagerScreen: React.FC = () => {
   const [refreshing, setRefreshing] = useState(false);
   const [stats, setStats] = useState<StorageStatsData | null>(null);
   const [deletingKey, setDeletingKey] = useState<string | null>(null);
+  // UI-138 (kat. D): gagal muat dulu hanya toast lalu layar tampil
+  // seolah-olah kuota 0 MB dan "Tidak ada kategori produk". Sekarang ada
+  // banner error + Coba Lagi.
+  const [loadError, setLoadError] = useState(false);
 
   const loadData = useCallback(async () => {
     try {
       const res = await storageService.getStorageStats();
       if (res.success && res.data) {
         setStats(res.data);
+        setLoadError(false);
       } else {
+        setLoadError(true);
         AppToast.error('Gagal', res.error || 'Gagal memuat statistik penyimpanan');
       }
     } catch {
+      setLoadError(true);
       AppToast.error('Error', 'Gagal menghubungi server');
     } finally {
       setLoading(false);
@@ -142,22 +150,56 @@ export const StorageManagerScreen: React.FC = () => {
     usedPercent: 0,
     totalImages: 0,
   };
+  // UI-140 (kat. E): status kuota mengikuti persen terpakai
+  // (lihat src/utils/displayGuards.ts + testnya).
+  const quotaStatus = quotaStatusFor(quota.usedPercent);
 
   return (
     <SafeAreaView style={styles.container}>
       {/* HEADER */}
       <View style={styles.header}>
-        <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backBtn}>
+        <TouchableOpacity
+          onPress={() => navigation.goBack()}
+          style={styles.backBtn}
+          hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+          accessibilityRole="button"
+          accessibilityLabel="Kembali"
+        >
           <Ionicons name="arrow-back" size={24} color={Colors.textPrimary} />
         </TouchableOpacity>
-        <View>
-          <Text style={styles.headerTitle}>Manajemen Penyimpanan R2</Text>
-          <Text style={styles.headerSubtitle}>Pantau & bersihkan kuota 10 GB Cloudflare</Text>
+        <View style={styles.headerText}>
+          <Text style={styles.headerTitle} numberOfLines={1}>Manajemen Penyimpanan R2</Text>
+          <Text style={styles.headerSubtitle} numberOfLines={1}>Pantau & bersihkan kuota 10 GB Cloudflare</Text>
         </View>
-        <TouchableOpacity onPress={onRefresh} style={styles.refreshBtn}>
+        <TouchableOpacity
+          onPress={onRefresh}
+          style={styles.refreshBtn}
+          hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+          accessibilityRole="button"
+          accessibilityLabel="Muat ulang statistik penyimpanan"
+        >
           <Ionicons name="refresh-outline" size={22} color={Colors.primaryStart} />
         </TouchableOpacity>
       </View>
+
+      {/* UI-138 (kat. D): banner error kalau statistik gagal dimuat. */}
+      {loadError && !stats && (
+        <View style={styles.loadErrorBanner} accessibilityRole="alert">
+          <Ionicons name="cloud-offline-outline" size={18} color={Colors.error} />
+          <Text style={styles.loadErrorText} numberOfLines={2}>
+            Statistik penyimpanan gagal dimuat. Periksa koneksi internet.
+          </Text>
+          <TouchableOpacity
+            style={styles.loadErrorRetryBtn}
+            onPress={() => { setLoading(true); loadData(); }}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            accessibilityRole="button"
+            accessibilityLabel="Coba lagi memuat statistik penyimpanan"
+          >
+            <Text style={styles.loadErrorRetryBtnText}>Coba Lagi</Text>
+          </TouchableOpacity>
+        </View>
+      )}
 
       <ScrollView
         contentContainerStyle={styles.content}
@@ -173,12 +215,12 @@ export const StorageManagerScreen: React.FC = () => {
             </View>
             <View style={{ flex: 1 }}>
               <Text style={styles.quotaLabel}>Kapasitas Cloudflare R2</Text>
-              <Text style={styles.quotaVal}>
-                {quota.estimatedUsedMB} MB / {quota.maxGB} GB
+              <Text style={styles.quotaVal} numberOfLines={1}>
+                {Math.round(quota.estimatedUsedMB).toLocaleString('id-ID')} MB / {quota.maxGB} GB
               </Text>
             </View>
             <View style={styles.quotaPercentBadge}>
-              <Text style={styles.quotaPercentText}>{quota.usedPercent}%</Text>
+              <Text style={styles.quotaPercentText}>{Math.round(quota.usedPercent)}%</Text>
             </View>
           </View>
 
@@ -193,10 +235,10 @@ export const StorageManagerScreen: React.FC = () => {
           </View>
 
           <View style={styles.quotaFooter}>
-            <Text style={styles.quotaFootText}>
+            <Text style={styles.quotaFootText} numberOfLines={1}>
               Total Gambar Terdeteksi: <Text style={{ color: Colors.textPrimary, fontWeight: 'bold' }}>{quota.totalImages}</Text>
             </Text>
-            <Text style={styles.quotaSafeText}>Status: Aman (Free Tier 10GB)</Text>
+            <Text style={[styles.quotaSafeText, { color: quotaStatus.color }]}>{quotaStatus.label}</Text>
           </View>
         </GlassCard>
 
@@ -217,8 +259,8 @@ export const StorageManagerScreen: React.FC = () => {
                 <GlassCard key={cat.id} padding={16} style={styles.catCard}>
                   <View style={styles.catHeader}>
                     <View style={{ flex: 1 }}>
-                      <Text style={styles.catName}>{cat.name}</Text>
-                      <Text style={styles.catMeta}>
+                      <Text style={styles.catName} numberOfLines={1}>{cat.name}</Text>
+                      <Text style={styles.catMeta} numberOfLines={1}>
                         {cat.productCount} Produk • {cat.imageCount} Foto (~{cat.estimatedSizeKB} KB)
                       </Text>
                     </View>
@@ -229,6 +271,9 @@ export const StorageManagerScreen: React.FC = () => {
                         cat.imageCount === 0 && styles.deleteBtnDisabled,
                       ]}
                       disabled={cat.imageCount === 0 || isDeleting}
+                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Hapus foto kategori ${cat.name}`}
                       onPress={() =>
                         handleCleanup(
                           `Hapus Foto Kategori "${cat.name}"`,
@@ -273,6 +318,8 @@ export const StorageManagerScreen: React.FC = () => {
             <TouchableOpacity
               style={styles.dangerAllBtn}
               disabled={deletingKey === 'ALL_PRODUCTS'}
+              accessibilityRole="button"
+              accessibilityLabel={`Hapus semua ${stats.totals.productImages} foto produk`}
               onPress={() =>
                 handleCleanup(
                   'Hapus SEMUA Foto Produk',
@@ -304,11 +351,11 @@ export const StorageManagerScreen: React.FC = () => {
 
           <GlassCard padding={16} style={styles.proofCard}>
             <View style={styles.proofStatRow}>
-              <View>
+              <View style={styles.proofStat}>
                 <Text style={styles.proofStatLabel}>Total Bukti Kiriman</Text>
                 <Text style={styles.proofStatVal}>{stats?.totals.deliveryProofs.total || 0} Foto</Text>
               </View>
-              <View>
+              <View style={styles.proofStat}>
                 <Text style={styles.proofStatLabel}>Lebih dari 30 Hari</Text>
                 <Text style={[styles.proofStatVal, { color: Colors.warning }]}>
                   {stats?.totals.deliveryProofs.olderThan30Days || 0} Foto
@@ -323,6 +370,8 @@ export const StorageManagerScreen: React.FC = () => {
                   !stats?.totals.deliveryProofs.olderThan30Days ||
                   deletingKey === 'do_30'
                 }
+                accessibilityRole="button"
+                accessibilityLabel="Hapus foto bukti kiriman yang lebih dari 30 hari"
                 onPress={() =>
                   handleCleanup(
                     'Bersihkan Bukti Kiriman Lama',
@@ -341,6 +390,8 @@ export const StorageManagerScreen: React.FC = () => {
               <TouchableOpacity
                 style={styles.cleanAllBtn}
                 disabled={!stats?.totals.deliveryProofs.total || deletingKey === 'do_all'}
+                accessibilityRole="button"
+                accessibilityLabel="Hapus semua foto bukti kiriman"
                 onPress={() =>
                   handleCleanup(
                     'Hapus Semua Bukti Kiriman',
@@ -371,11 +422,11 @@ export const StorageManagerScreen: React.FC = () => {
 
           <GlassCard padding={16} style={styles.proofCard}>
             <View style={styles.proofStatRow}>
-              <View>
+              <View style={styles.proofStat}>
                 <Text style={styles.proofStatLabel}>Total Bukti Transfer</Text>
                 <Text style={styles.proofStatVal}>{stats?.totals.paymentProofs.total || 0} Foto</Text>
               </View>
-              <View>
+              <View style={styles.proofStat}>
                 <Text style={styles.proofStatLabel}>Lebih dari 30 Hari</Text>
                 <Text style={[styles.proofStatVal, { color: Colors.success }]}>
                   {stats?.totals.paymentProofs.olderThan30Days || 0} Foto
@@ -390,6 +441,8 @@ export const StorageManagerScreen: React.FC = () => {
                   !stats?.totals.paymentProofs.olderThan30Days ||
                   deletingKey === 'pay_30'
                 }
+                accessibilityRole="button"
+                accessibilityLabel="Hapus foto bukti transfer yang lebih dari 30 hari"
                 onPress={() =>
                   handleCleanup(
                     'Bersihkan Bukti Transfer Lama',
@@ -410,6 +463,8 @@ export const StorageManagerScreen: React.FC = () => {
               <TouchableOpacity
                 style={styles.cleanAllBtn}
                 disabled={!stats?.totals.paymentProofs.total || deletingKey === 'pay_all'}
+                accessibilityRole="button"
+                accessibilityLabel="Hapus semua foto bukti transfer"
                 onPress={() =>
                   handleCleanup(
                     'Hapus Semua Bukti Transfer',
@@ -460,8 +515,42 @@ const styles = StyleSheet.create({
     gap: Spacing.md,
   },
   backBtn: {
-    padding: 6,
+    padding: 12,
     borderRadius: BorderRadius.sm,
+  },
+  // UI-139 (kat. B): wadah judul header harus flex — judul panjang dulu
+  // mendesak tombol refresh di HP sempit.
+  headerText: {
+    flex: 1,
+  },
+  // UI-138 (kat. D): banner error statistik.
+  loadErrorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: Colors.error + '12',
+    paddingHorizontal: Spacing.lg,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderColor: Colors.error + '20',
+  },
+  loadErrorText: {
+    flex: 1,
+    fontSize: FontSize.xs,
+    color: Colors.error,
+    fontWeight: FontWeight.medium,
+  },
+  loadErrorRetryBtn: {
+    backgroundColor: Colors.error,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    minHeight: 36,
+    borderRadius: BorderRadius.sm,
+  },
+  loadErrorRetryBtnText: {
+    color: '#fff',
+    fontSize: 11,
+    fontWeight: 'bold',
   },
   headerTitle: {
     fontSize: FontSize.lg,
@@ -475,7 +564,7 @@ const styles = StyleSheet.create({
   },
   refreshBtn: {
     marginLeft: 'auto',
-    padding: 6,
+    padding: 12,
   },
   content: {
     padding: Spacing.lg,
@@ -537,10 +626,12 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
     marginTop: Spacing.sm,
+    gap: Spacing.sm,
   },
   quotaFootText: {
     fontSize: 11,
     color: Colors.textSecondary,
+    flexShrink: 1,
   },
   quotaSafeText: {
     fontSize: 11,
@@ -592,6 +683,7 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.error,
     paddingHorizontal: 12,
     paddingVertical: 8,
+    minHeight: 40,
     borderRadius: BorderRadius.md,
     gap: 4,
   },
@@ -622,6 +714,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: Colors.error + '40',
     paddingVertical: 12,
+    minHeight: 48,
     borderRadius: BorderRadius.md,
     marginTop: Spacing.sm,
     gap: 8,
@@ -641,6 +734,11 @@ const styles = StyleSheet.create({
     paddingBottom: Spacing.sm,
     borderBottomWidth: 1,
     borderBottomColor: Colors.border,
+  },
+  // UI-141 (kat. B): tiap kolom statistik harus flex — label panjang dulu
+  // bisa menabrak kolom sebelah di HP sempit.
+  proofStat: {
+    flex: 1,
   },
   proofStatLabel: {
     fontSize: 11,
@@ -667,6 +765,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: Colors.warning + '40',
     paddingVertical: 10,
+    minHeight: 44,
     borderRadius: BorderRadius.md,
     gap: 6,
   },
@@ -674,6 +773,7 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: FontWeight.bold,
     color: Colors.warning,
+    flexShrink: 1,
   },
   cleanAllBtn: {
     flex: 1,
@@ -684,6 +784,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: Colors.error + '40',
     paddingVertical: 10,
+    minHeight: 44,
     borderRadius: BorderRadius.md,
     gap: 6,
   },
@@ -691,5 +792,6 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: FontWeight.bold,
     color: Colors.error,
+    flexShrink: 1,
   },
 });

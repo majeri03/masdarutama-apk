@@ -11,6 +11,9 @@ import {
   ActivityIndicator,
   RefreshControl,
   Alert,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
 } from 'react-native';
 import { useFocusEffect, useNavigation, useRoute } from '@react-navigation/native';
 import { Ionicons } from '@expo/vector-icons';
@@ -27,17 +30,38 @@ import { generateIdempotencyKey } from '../utils/idempotency';
 import { AppToast } from '../utils/toast';
 
 // Helper WITA Timezone formatting
-const formatWitaDate = (dateString: string | null) => {
+// Guard tanggal invalid: new Date('rusak') tidak throw, tapi
+// toLocaleDateString menghasilkan "Invalid Date" — tampilkan '-' saja.
+const formatWitaDate = (dateString: string | null | undefined) => {
   if (!dateString) return '-';
+  const d = new Date(dateString);
+  if (isNaN(d.getTime())) return '-';
   try {
-    return new Date(dateString).toLocaleDateString('id-ID', {
+    return d.toLocaleDateString('id-ID', {
       timeZone: 'Asia/Makassar',
       day: '2-digit',
       month: 'short',
       year: 'numeric',
     });
   } catch {
-    return dateString;
+    return '-';
+  }
+};
+
+// Versi singkat untuk baris tabel (tgl/bln/thn 2 digit, zona WITA).
+const formatWitaDateShort = (dateString: string | null | undefined) => {
+  if (!dateString) return '-';
+  const d = new Date(dateString);
+  if (isNaN(d.getTime())) return '-';
+  try {
+    return d.toLocaleDateString('id-ID', {
+      timeZone: 'Asia/Makassar',
+      day: '2-digit',
+      month: '2-digit',
+      year: '2-digit',
+    });
+  } catch {
+    return '-';
   }
 };
 
@@ -75,6 +99,9 @@ export const DebtScreen: React.FC = () => {
   }, [route.params?.tab]);
   const [debts, setDebts] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  // UI: gagal muat jangan tampil daftar kosong palsu — tampilkan pesan
+  // gagal + tombol "Coba Lagi".
+  const [loadError, setLoadError] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [search, setSearch] = useState('');
   // QA fix m-24: pencarian di-debounce 300ms supaya tidak memanggil API
@@ -224,6 +251,7 @@ export const DebtScreen: React.FC = () => {
 
   const fetchDebts = useCallback(async (isSilent = false) => {
     if (!isSilent) setLoading(true);
+    setLoadError(false);
     try {
       let res;
       if (activeTab === 'customer') {
@@ -246,9 +274,12 @@ export const DebtScreen: React.FC = () => {
         // Paging hybrid (Nov 2026): applyDebtFirstPage mendeteksi apakah
         // backend mem-page server-side atau mengabaikan page/limit.
         applyDebtFirstPage(res.data as any[]);
+      } else {
+        setLoadError(true);
       }
     } catch (e) {
       console.warn('[DEBT] Error loading debts:', e);
+      setLoadError(true);
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -353,39 +384,48 @@ export const DebtScreen: React.FC = () => {
         activeOpacity={0.7}
         style={[styles.tableRow, isEven && styles.tableRowEven]}
       >
-        <Text style={[styles.tableCell, { flex: 1.2 }]} numberOfLines={1}>
-          {new Date(item.createdAt).toLocaleDateString('id-ID', {
-            day: '2-digit',
-            month: '2-digit',
-            year: '2-digit',
-          })}
+        <Text style={[styles.tableCell, { flex: 1.1 }]} numberOfLines={1}>
+          {formatWitaDateShort(item.createdAt)}
         </Text>
-        <Text style={[styles.tableCell, { flex: 2.2, fontWeight: 'bold' }]} numberOfLines={1}>
+        <Text style={[styles.tableCell, { flex: 2, fontWeight: 'bold' }]} numberOfLines={1}>
           {item.debtNumber}
         </Text>
-        <Text style={[styles.tableCell, { flex: 2.6 }]} numberOfLines={1}>
+        <Text style={[styles.tableCell, { flex: 2.4 }]} numberOfLines={1}>
           {name || 'Umum'}
         </Text>
         <Text
-          style={[styles.tableCell, { flex: 2.5, textAlign: 'right', fontWeight: 'bold', color: Colors.error }]}
+          style={[styles.tableCell, { flex: 2.3, textAlign: 'right', fontWeight: 'bold', color: Colors.error }]}
           numberOfLines={1}
         >
           {Number(item.remainingDebt || 0).toLocaleString('id-ID')}
         </Text>
-        <View style={{ flex: 1.5, alignItems: 'center', justifyContent: 'center' }}>
+        <View style={{ flex: 1.7, alignItems: 'center', justifyContent: 'center' }}>
           <View style={[styles.statusBadgeSm, { backgroundColor: status.bg }]}>
-            <Text style={[styles.statusTextSm, { color: status.color }]}>{status.label}</Text>
+            <Text style={[styles.statusTextSm, { color: status.color }]} numberOfLines={1} adjustsFontSizeToFit>
+              {status.label}
+            </Text>
           </View>
         </View>
       </TouchableOpacity>
     );
   };
 
+  // Ada filter aktif? Dipakai teks kosong yang jujur (bukan "tidak ada
+  // tagihan" padahal hanya filter yang tidak cocok).
+  const hasActiveFilter = search !== '' || statusFilter !== '' || !!startDate || !!endDate;
+
   return (
     <SafeAreaView style={styles.container}>
       {/* Premium Header */}
       <View style={styles.header}>
-        <TouchableOpacity onPress={openSidebar} style={styles.menuButton}>
+        <TouchableOpacity
+          onPress={openSidebar}
+          style={styles.menuButton}
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          accessible
+          accessibilityRole="button"
+          accessibilityLabel="Buka menu"
+        >
           <Ionicons name="menu-outline" size={26} color={Colors.textPrimary} />
         </TouchableOpacity>
         <Text style={styles.headerTitle}>UTANG & PIUTANG</Text>
@@ -432,20 +472,23 @@ export const DebtScreen: React.FC = () => {
       <View style={styles.summaryContainer}>
         <GlassCard padding={12} style={styles.summaryCard} tinted>
           <Text style={styles.summaryTitle}>Total Tagihan</Text>
-          <Text style={styles.summaryAmount}>Rp {totalDebtSummary.toLocaleString('id-ID')}</Text>
+          <Text style={styles.summaryAmount} numberOfLines={1} adjustsFontSizeToFit>
+            Rp {totalDebtSummary.toLocaleString('id-ID')}
+          </Text>
         </GlassCard>
         <GlassCard padding={12} style={StyleSheet.flatten([styles.summaryCard, { flex: 1.1 }])}>
           <Text style={[styles.summaryTitle, { color: Colors.error }]}>Sisa {activeTab === 'customer' ? 'Piutang' : 'Utang'}</Text>
-          <Text style={[styles.summaryAmount, { color: Colors.error }]}>
+          <Text style={[styles.summaryAmount, { color: Colors.error }]} numberOfLines={1} adjustsFontSizeToFit>
             Rp {totalRemainingSummary.toLocaleString('id-ID')}
           </Text>
         </GlassCard>
       </View>
 
-      {/* Search and Filters */}
+      {/* Search and Filters — 2 baris: baris 1 pencarian lebar penuh,
+          baris 2 filter tanggal, supaya tidak sempit di layar 360px. */}
       <View style={styles.filterBar}>
-        <View style={{ flexDirection: 'row', gap: Spacing.sm, paddingHorizontal: Spacing.lg, marginBottom: Spacing.sm }}>
-          <View style={[styles.searchWrapper, { flex: 1, marginHorizontal: 0, marginBottom: 0 }]}>
+        <View style={{ paddingHorizontal: Spacing.lg, marginBottom: Spacing.sm }}>
+          <View style={[styles.searchWrapper, { marginHorizontal: 0, marginBottom: 0 }]}>
             <Ionicons name="search-outline" size={18} color={Colors.textTertiary} />
             <TextInput
               style={styles.searchInput}
@@ -454,27 +497,38 @@ export const DebtScreen: React.FC = () => {
               value={search}
               onChangeText={setSearch}
               onSubmitEditing={() => fetchDebts()}
+              returnKeyType="search"
+              accessible
+              accessibilityLabel="Cari nama atau nomor tagihan"
             />
             {search ? (
-              <TouchableOpacity onPress={() => setSearch('')}>
+              <TouchableOpacity
+                onPress={() => setSearch('')}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                accessible
+                accessibilityRole="button"
+                accessibilityLabel="Hapus pencarian"
+              >
                 <Ionicons name="close-circle" size={18} color={Colors.textTertiary} />
               </TouchableOpacity>
             ) : null}
           </View>
+        </View>
+        <View style={{ flexDirection: 'row', gap: Spacing.sm, paddingHorizontal: Spacing.lg, marginBottom: Spacing.sm }}>
           <View style={{ flex: 1 }}>
-            <DatePickerInput 
-              value={startDate} 
-              onChange={setStartDate} 
-              placeholder="Dari Tgl" 
-              compact={true} 
+            <DatePickerInput
+              value={startDate}
+              onChange={setStartDate}
+              placeholder="Dari Tgl"
+              compact={true}
             />
           </View>
           <View style={{ flex: 1 }}>
-            <DatePickerInput 
-              value={endDate} 
-              onChange={setEndDate} 
-              placeholder="Sp Tgl" 
-              compact={true} 
+            <DatePickerInput
+              value={endDate}
+              onChange={setEndDate}
+              placeholder="Sp Tgl"
+              compact={true}
             />
           </View>
         </View>
@@ -508,17 +562,29 @@ export const DebtScreen: React.FC = () => {
           <ActivityIndicator size="large" color={Colors.primaryStart} />
           <Text style={styles.loadingText}>Memuat data utang piutang...</Text>
         </View>
+      ) : loadError && debts.length === 0 ? (
+        <View style={styles.emptyBox}>
+          <Ionicons name="cloud-offline-outline" size={48} color={Colors.textTertiary} />
+          <Text style={styles.emptyTitle}>Gagal memuat tagihan</Text>
+          <Text style={styles.emptyDesc}>Periksa koneksi internet, lalu coba lagi.</Text>
+          <GradientButton
+            title="Coba Lagi"
+            onPress={() => fetchDebts()}
+            size="sm"
+            style={{ marginTop: Spacing.sm }}
+          />
+        </View>
       ) : (
         <View style={styles.tableContainer}>
           {/* Header Tabel — pola TransactionHistoryScreen */}
           <View style={styles.tableHeader}>
-            <Text style={[styles.tableHeaderText, { flex: 1.2 }]}>Tgl</Text>
-            <Text style={[styles.tableHeaderText, { flex: 2.2 }]}>No. Tagihan</Text>
-            <Text style={[styles.tableHeaderText, { flex: 2.6 }]}>
+            <Text style={[styles.tableHeaderText, { flex: 1.1 }]} numberOfLines={1}>Tgl</Text>
+            <Text style={[styles.tableHeaderText, { flex: 2 }]} numberOfLines={1}>No. Tagihan</Text>
+            <Text style={[styles.tableHeaderText, { flex: 2.4 }]} numberOfLines={1}>
               {activeTab === 'customer' ? 'Pelanggan' : 'Supplier'}
             </Text>
-            <Text style={[styles.tableHeaderText, { flex: 2.5, textAlign: 'right' }]}>Sisa (Rp)</Text>
-            <Text style={[styles.tableHeaderText, { flex: 1.5, textAlign: 'center' }]}>Status</Text>
+            <Text style={[styles.tableHeaderText, { flex: 2.3, textAlign: 'right' }]} numberOfLines={1}>Sisa (Rp)</Text>
+            <Text style={[styles.tableHeaderText, { flex: 1.7, textAlign: 'center' }]} numberOfLines={1}>Status</Text>
           </View>
 
           <FlatList
@@ -549,9 +615,13 @@ export const DebtScreen: React.FC = () => {
             ListEmptyComponent={
               <View style={styles.emptyBox}>
                 <Ionicons name="journal-outline" size={48} color={Colors.textTertiary} />
-                <Text style={styles.emptyTitle}>Tidak ada tagihan</Text>
+                <Text style={styles.emptyTitle}>
+                  {hasActiveFilter ? 'Tidak ditemukan' : 'Tidak ada tagihan'}
+                </Text>
                 <Text style={styles.emptyDesc}>
-                  Semua transaksi kredit lunas atau tidak ditemukan data yang sesuai.
+                  {hasActiveFilter
+                    ? 'Coba kata kunci atau filter lain.'
+                    : 'Semua transaksi kredit lunas atau belum ada tagihan.'}
                 </Text>
               </View>
             }
@@ -562,10 +632,16 @@ export const DebtScreen: React.FC = () => {
       {/* ── DETAIL TAGIHAN MODAL (pola TransactionHistoryScreen) ── */}
       {/* Semua info yang dulu tampil di kartu kini tampil lengkap di sini,
           supaya baris tabel tetap lega. Tidak ada info yang dihapus. */}
-      <Modal visible={showDetail} animationType="slide">
+      <Modal visible={showDetail} animationType="slide" onRequestClose={() => setShowDetail(false)}>
         <SafeAreaView style={styles.detailContainer}>
           <View style={styles.detailHeader}>
-            <TouchableOpacity onPress={() => setShowDetail(false)}>
+            <TouchableOpacity
+              onPress={() => setShowDetail(false)}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessible
+              accessibilityRole="button"
+              accessibilityLabel="Kembali"
+            >
               <Ionicons name="arrow-back" size={24} color={Colors.textPrimary} />
             </TouchableOpacity>
             <Text style={styles.detailHeaderTitle}>Detail Tagihan</Text>
@@ -576,7 +652,7 @@ export const DebtScreen: React.FC = () => {
             <ScrollView style={{ flex: 1 }} contentContainerStyle={[styles.detailContent, { flexGrow: 1 }]}>
               {/* Nomor tagihan + tanggal + status + no. dokumen */}
               <GlassCard padding={20} style={styles.detailDebtCard} tinted>
-                <Text style={styles.detailDebtNo}>{detailDebt.debtNumber}</Text>
+                <Text style={styles.detailDebtNo} numberOfLines={1}>{detailDebt.debtNumber}</Text>
                 <Text style={styles.detailDateBig}>{formatWitaDate(detailDebt.createdAt)}</Text>
                 <View style={styles.detailStatusRow}>
                   {(() => {
@@ -588,7 +664,7 @@ export const DebtScreen: React.FC = () => {
                       </View>
                     );
                   })()}
-                  <Text style={styles.detailDocRef}>
+                  <Text style={styles.detailDocRef} numberOfLines={1}>
                     {activeTab === 'customer' ? 'No. Invoice' : 'No. PO'}: {activeTab === 'customer'
                       ? detailDebt.sale?.invoiceNumber || '-'
                       : detailDebt.purchase?.poNumber || '-'}
@@ -602,7 +678,7 @@ export const DebtScreen: React.FC = () => {
                   <Text style={styles.detailLabel}>
                     {activeTab === 'customer' ? 'Pelanggan' : 'Supplier'}
                   </Text>
-                  <Text style={styles.detailValue}>
+                  <Text style={styles.detailValue} numberOfLines={1}>
                     {activeTab === 'customer'
                       ? detailDebt.customer?.name || 'Umum'
                       : detailDebt.supplier?.name || 'Umum'}
@@ -723,26 +799,49 @@ export const DebtScreen: React.FC = () => {
       </Modal>
 
       {/* Repayment Payment Modal */}
-      <Modal visible={showPayModal} animationType="slide" transparent>
+      <Modal
+        visible={showPayModal}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setShowPayModal(false)}
+      >
         <View style={styles.modalOverlay}>
-          <GlassCard padding={24} intensity={70} style={styles.paySheet}>
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Catat Pembayaran</Text>
-              <TouchableOpacity
-                onPress={() => setShowPayModal(false)}
-                accessible
-                accessibilityRole="button"
-                accessibilityLabel="Tutup"
-              >
-                <Ionicons name="close" size={24} color={Colors.textPrimary} />
-              </TouchableOpacity>
-            </View>
+          {/* Ketuk latar gelap untuk menutup lembar bayar */}
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => setShowPayModal(false)}
+            accessible
+            accessibilityRole="button"
+            accessibilityLabel="Tutup lembar bayar"
+          />
+          <SafeAreaView edges={['bottom']} style={styles.paySheetSafe}>
+            <GlassCard padding={24} intensity={70} style={styles.paySheet}>
+              <View style={styles.modalHeader}>
+                <Text style={styles.modalTitle}>Catat Pembayaran</Text>
+                <TouchableOpacity
+                  onPress={() => setShowPayModal(false)}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  accessible
+                  accessibilityRole="button"
+                  accessibilityLabel="Tutup"
+                >
+                  <Ionicons name="close" size={24} color={Colors.textPrimary} />
+                </TouchableOpacity>
+              </View>
 
-            {selectedDebt && (
-              <ScrollView style={{ flex: 1 }} contentContainerStyle={[styles.modalScroll, { flexGrow: 1 }]}>
+              {selectedDebt && (
+                <KeyboardAvoidingView
+                  behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+                  style={{ flex: 1 }}
+                >
+                  <ScrollView
+                    style={{ flex: 1 }}
+                    contentContainerStyle={[styles.modalScroll, { flexGrow: 1 }]}
+                    keyboardShouldPersistTaps="handled"
+                  >
                 <View style={styles.modalSummary}>
                   <Text style={styles.modalSumLabel}>Sisa Tagihan Saat Ini</Text>
-                  <Text style={styles.modalSumVal}>
+                  <Text style={styles.modalSumVal} numberOfLines={1} adjustsFontSizeToFit>
                     Rp {selectedDebt.remainingDebt.toLocaleString('id-ID')}
                   </Text>
                 </View>
@@ -756,9 +855,17 @@ export const DebtScreen: React.FC = () => {
                   placeholderTextColor={Colors.textTertiary}
                   value={payAmount}
                   onChangeText={setPayAmount}
+                  returnKeyType="done"
                   accessible
                   accessibilityLabel="Jumlah Bayar atau Cicilan dalam Rupiah"
                 />
+                {/* Teks bantu: jumlah yang diketik dalam format Rupiah,
+                    supaya kasir bisa cek ketikannya sebelum menyimpan. */}
+                {payAmount.trim() !== '' && !isNaN(Number(payAmount)) ? (
+                  <Text style={styles.amountHint}>
+                    Rp {Number(payAmount).toLocaleString('id-ID')}
+                  </Text>
+                ) : null}
 
                 {/* Method selector */}
                 <Text style={styles.inputLabel}>Metode Pembayaran</Text>
@@ -790,6 +897,7 @@ export const DebtScreen: React.FC = () => {
                   placeholderTextColor={Colors.textTertiary}
                   value={payNotes}
                   onChangeText={setPayNotes}
+                  returnKeyType="done"
                   accessible
                   accessibilityLabel="Catatan Pembayaran, opsional"
                 />
@@ -807,9 +915,11 @@ export const DebtScreen: React.FC = () => {
                     />
                   )}
                 </View>
-              </ScrollView>
-            )}
-          </GlassCard>
+                  </ScrollView>
+                </KeyboardAvoidingView>
+              )}
+            </GlassCard>
+          </SafeAreaView>
         </View>
       </Modal>
     </SafeAreaView>
@@ -1030,7 +1140,7 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
   },
   detailLabel: { fontSize: FontSize.sm, color: Colors.textTertiary },
-  detailValue: { fontSize: FontSize.sm, fontWeight: FontWeight.semibold, color: Colors.textPrimary },
+  detailValue: { fontSize: FontSize.sm, fontWeight: FontWeight.semibold, color: Colors.textPrimary, flexShrink: 1 },
   grandTotalRow: {
     borderTopWidth: 1,
     borderColor: Colors.border,
@@ -1097,11 +1207,17 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-end',
     backgroundColor: Colors.overlay,
   },
+  // Pembungkus lembar bayar: tinggi dibatasi 90% layar supaya isi yang
+  // panjang bisa di-scroll di dalam kartu, bukan meluber keluar layar.
+  paySheetSafe: {
+    width: '100%',
+    maxHeight: '90%',
+  },
   paySheet: {
+    flex: 1,
     borderTopLeftRadius: BorderRadius['2xl'],
     borderTopRightRadius: BorderRadius['2xl'],
     overflow: 'hidden',
-    maxHeight: '90%',
   },
   modalHeader: {
     flexDirection: 'row',
@@ -1155,6 +1271,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: Spacing.md,
     fontSize: FontSize.sm,
     color: Colors.textPrimary,
+  },
+  // Teks bantu di bawah field jumlah: jumlah ketikan dalam format Rupiah.
+  amountHint: {
+    fontSize: FontSize.xs,
+    color: Colors.textTertiary,
+    marginTop: 4,
   },
   methodGrid: {
     flexDirection: 'row',

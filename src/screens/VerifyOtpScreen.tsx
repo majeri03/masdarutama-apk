@@ -58,6 +58,8 @@ export const VerifyOtpScreen: React.FC = () => {
   const [email, setEmail] = useState(initialEmail);
   const [code, setCode] = useState('');
   const [verifying, setVerifying] = useState(false);
+  // UI-007 (kat. C): tombol Enter di email memindahkan fokus ke kode OTP.
+  const codeRef = useRef<TextInput>(null);
   const [resending, setResending] = useState(false);
   const [cooldown, setCooldown] = useState(0);
   const [infoMessage, setInfoMessage] = useState('');
@@ -161,7 +163,14 @@ export const VerifyOtpScreen: React.FC = () => {
             showsVerticalScrollIndicator={false}
           >
             <View style={styles.content}>
-              <TouchableOpacity style={styles.backBtn} onPress={() => navigation.navigate('Login')}>
+              <TouchableOpacity
+                style={styles.backBtn}
+                onPress={() => navigation.navigate('Login')}
+                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                accessible
+                accessibilityRole="button"
+                accessibilityLabel="Kembali ke layar login"
+              >
                 <Ionicons name="arrow-back-outline" size={20} color={Colors.primaryStart} />
                 <Text style={styles.backText}>Kembali ke Login</Text>
               </TouchableOpacity>
@@ -191,6 +200,11 @@ export const VerifyOtpScreen: React.FC = () => {
                     autoCapitalize="none"
                     keyboardType="email-address"
                     autoComplete="email"
+                    returnKeyType="next"
+                    onSubmitEditing={() => codeRef.current?.focus()}
+                    blurOnSubmit={false}
+                    accessible
+                    accessibilityLabel="Email"
                   />
                 </View>
 
@@ -198,6 +212,7 @@ export const VerifyOtpScreen: React.FC = () => {
                 <View style={styles.inputWrapper}>
                   <Ionicons name="key-outline" size={20} color={Colors.textTertiary} />
                   <TextInput
+                    ref={codeRef}
                     style={[styles.input, styles.codeInput]}
                     placeholder="123456"
                     placeholderTextColor={Colors.textTertiary}
@@ -206,6 +221,10 @@ export const VerifyOtpScreen: React.FC = () => {
                     keyboardType="number-pad"
                     maxLength={6}
                     autoComplete="one-time-code"
+                    returnKeyType="done"
+                    onSubmitEditing={handleVerify}
+                    accessible
+                    accessibilityLabel="Kode OTP 6 digit"
                   />
                 </View>
 
@@ -226,6 +245,11 @@ export const VerifyOtpScreen: React.FC = () => {
                   style={[styles.resendBtn, (cooldown > 0 || resending) && styles.resendBtnDisabled]}
                   onPress={handleResend}
                   disabled={cooldown > 0 || resending}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  accessible
+                  accessibilityRole="button"
+                  accessibilityLabel="Kirim ulang kode OTP"
+                  accessibilityState={{ disabled: cooldown > 0 || resending }}
                 >
                   <Text style={styles.resendText}>
                     {resending

@@ -11,6 +11,8 @@ import {
   ActivityIndicator,
   RefreshControl,
   Alert,
+  KeyboardAvoidingView,
+  Platform,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -45,6 +47,9 @@ export const StockOpnameScreen: React.FC = () => {
   const [movements, setMovements] = useState<StockMovement[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  // Gagal muat data (pola Riwayat): tampil sebagai pesan + tombol Coba Lagi,
+  // bukan daftar kosong.
+  const [loadError, setLoadError] = useState(false);
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -78,6 +83,7 @@ export const StockOpnameScreen: React.FC = () => {
   const fetchMovements = useCallback(async (pageNum = 1, reset = true) => {
     if (pageNum === 1) {
       reset ? setLoading(true) : setRefreshing(true);
+      setLoadError(false);
     } else {
       setLoadingMore(true);
     }
@@ -106,6 +112,7 @@ export const StockOpnameScreen: React.FC = () => {
         }
       }
     } catch (e) {
+      setLoadError(true);
       console.warn('[STOCK OPNAME] Error fetching movements:', e);
     } finally {
       setLoading(false);
@@ -265,7 +272,7 @@ export const StockOpnameScreen: React.FC = () => {
     const diffText = diff >= 0 ? `+${diff}` : `${diff}`;
     const diffColor = diff >= 0 ? Colors.success : Colors.error;
     return (
-      <Text style={[styles.diffText, { color: diffColor }]}>
+      <Text style={[styles.diffText, { color: diffColor }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
         Selisih: {diffText} unit dari stok saat ini ({current} unit)
       </Text>
     );
@@ -294,7 +301,7 @@ export const StockOpnameScreen: React.FC = () => {
         </Text>
         <View style={{ flex: 1.8, alignItems: 'center', justifyContent: 'center' }}>
           <View style={[styles.typeBadge, { backgroundColor: color + '15', borderColor: color + '30' }]}>
-            <Text style={[styles.typeBadgeText, { color }]}>
+            <Text style={[styles.typeBadgeText, { color }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
               {MOVEMENT_LABEL[item.type] || item.type}
             </Text>
           </View>
@@ -304,7 +311,7 @@ export const StockOpnameScreen: React.FC = () => {
   };
 
   return (
-    <View style={styles.container}>
+    <SafeAreaView style={styles.container}>
       {/* Search & Filter Header */}
       <View style={styles.header}>
         <View style={styles.searchWrapper}>
@@ -315,6 +322,7 @@ export const StockOpnameScreen: React.FC = () => {
             placeholderTextColor={Colors.textTertiary}
             value={searchQuery}
             onChangeText={setSearchQuery}
+            returnKeyType="search"
           />
         </View>
 
@@ -351,10 +359,10 @@ export const StockOpnameScreen: React.FC = () => {
         <View style={styles.tableContainer}>
           {/* Header Tabel */}
           <View style={styles.tableHeader}>
-            <Text style={[styles.tableHeaderText, { flex: 1.2 }]}>Tgl</Text>
-            <Text style={[styles.tableHeaderText, { flex: 3.5 }]}>Produk</Text>
-            <Text style={[styles.tableHeaderText, { flex: 2, textAlign: 'right' }]}>Jml</Text>
-            <Text style={[styles.tableHeaderText, { flex: 1.8, textAlign: 'center' }]}>Tipe</Text>
+            <Text style={[styles.tableHeaderText, { flex: 1.2 }]} numberOfLines={1}>Tgl</Text>
+            <Text style={[styles.tableHeaderText, { flex: 3.5 }]} numberOfLines={1}>Produk</Text>
+            <Text style={[styles.tableHeaderText, { flex: 2, textAlign: 'right' }]} numberOfLines={1}>Jml</Text>
+            <Text style={[styles.tableHeaderText, { flex: 1.8, textAlign: 'center' }]} numberOfLines={1}>Tipe</Text>
           </View>
 
           <FlatList
@@ -365,6 +373,7 @@ export const StockOpnameScreen: React.FC = () => {
             data={movements}
             keyExtractor={(item) => item.id}
             renderItem={renderMovementCard}
+            keyboardShouldPersistTaps="handled"
             contentContainerStyle={styles.listContainer}
             refreshControl={
               <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Colors.primaryStart} />
@@ -377,11 +386,29 @@ export const StockOpnameScreen: React.FC = () => {
               ) : null
             }
             ListEmptyComponent={
-              <View style={styles.emptyBox}>
-                <Ionicons name="swap-horizontal-outline" size={48} color={Colors.textTertiary} />
-                <Text style={styles.emptyTitle}>Belum ada pergerakan stok</Text>
-                <Text style={styles.emptyDesc}>Riwayat keluar/masuk/penyesuaian stok akan tercatat di sini.</Text>
-              </View>
+              loadError ? (
+                <View style={styles.emptyBox}>
+                  <Ionicons name="cloud-offline-outline" size={48} color={Colors.textTertiary} />
+                  <Text style={styles.emptyTitle}>Gagal memuat riwayat stok</Text>
+                  <Text style={styles.emptyDesc}>Periksa koneksi internet, lalu coba lagi.</Text>
+                  <GradientButton
+                    title="Coba Lagi"
+                    onPress={() => { setPage(1); fetchMovements(1, true); }}
+                    size="sm"
+                    style={{ marginTop: Spacing.sm }}
+                  />
+                </View>
+              ) : (
+                <View style={styles.emptyBox}>
+                  <Ionicons name="swap-horizontal-outline" size={48} color={Colors.textTertiary} />
+                  <Text style={styles.emptyTitle}>Belum ada pergerakan stok</Text>
+                  <Text style={styles.emptyDesc}>
+                    {searchQuery || selectedType
+                      ? 'Tidak ada pergerakan yang cocok dengan filter.'
+                      : 'Riwayat keluar/masuk/penyesuaian stok akan tercatat di sini.'}
+                  </Text>
+                </View>
+              )
             }
           />
         </View>
@@ -389,25 +416,44 @@ export const StockOpnameScreen: React.FC = () => {
 
       {/* Floating Action Button for Stock Opname */}
       {isAdmin() && (
-        <TouchableOpacity style={styles.fab} onPress={handleOpenAdjustment} activeOpacity={0.8}>
+        <TouchableOpacity
+          style={styles.fab}
+          onPress={handleOpenAdjustment}
+          activeOpacity={0.8}
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          accessibilityRole="button"
+          accessibilityLabel="Stock Opname, buat penyesuaian stok"
+        >
           <Ionicons name="clipboard-outline" size={24} color="#fff" />
           <Text style={styles.fabText}>Stock Opname</Text>
         </TouchableOpacity>
       )}
 
       {/* ── STOCK OPNAME ADJUSTMENT MODAL ── */}
-      <Modal visible={showAdjModal} animationType="slide">
+      <Modal visible={showAdjModal} animationType="slide" onRequestClose={() => setShowAdjModal(false)}>
         <SafeAreaView style={styles.formContainer}>
           <View style={styles.formHeader}>
-            <TouchableOpacity onPress={() => setShowAdjModal(false)}>
+            <TouchableOpacity
+              onPress={() => setShowAdjModal(false)}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessibilityRole="button"
+              accessibilityLabel="Kembali"
+            >
               <Ionicons name="arrow-back" size={24} color={Colors.textPrimary} />
             </TouchableOpacity>
-            <Text style={styles.formHeaderTitle}>Form Stock Opname</Text>
-            <TouchableOpacity onPress={openScanner}>
+            <Text style={styles.formHeaderTitle} numberOfLines={1}>Form Stock Opname</Text>
+            <TouchableOpacity
+              onPress={openScanner}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessibilityRole="button"
+              accessibilityLabel="Pindai barcode"
+            >
               <Ionicons name="barcode-outline" size={24} color={Colors.primaryStart} />
             </TouchableOpacity>
           </View>
 
+          {/* KeyboardAvoidingView — keyboard tidak lagi menutupi input
+              bawah & tombol Simpan di form opname. */}
           {showScanner ? (
             <View style={styles.scannerWrapper}>
               <CameraView
@@ -429,7 +475,11 @@ export const StockOpnameScreen: React.FC = () => {
               </View>
             </View>
           ) : (
-            <ScrollView style={{ flex: 1 }} contentContainerStyle={[styles.formContent, { flexGrow: 1 }]}>
+            <KeyboardAvoidingView
+              style={{ flex: 1 }}
+              behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+            >
+            <ScrollView style={{ flex: 1 }} contentContainerStyle={[styles.formContent, { flexGrow: 1 }]} keyboardShouldPersistTaps="handled">
               {/* Product selector */}
               <View style={styles.inputGroup}>
                 <Text style={styles.inputLabel}>Cari Produk *</Text>
@@ -439,6 +489,7 @@ export const StockOpnameScreen: React.FC = () => {
                     placeholder="Ketik nama atau kode produk..."
                     placeholderTextColor={Colors.textTertiary}
                     value={searchProductQuery}
+                    returnKeyType="search"
                     onChangeText={(text) => {
                       setSearchProductQuery(text);
                       if (text.length > 1) {
@@ -459,17 +510,22 @@ export const StockOpnameScreen: React.FC = () => {
                         setProducts([]);
                       }}
                       style={styles.clearProductBtn}
+                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                      accessibilityRole="button"
+                      accessibilityLabel="Hapus pencarian produk"
                     >
                       <Ionicons name="close-circle" size={20} color={Colors.textTertiary} />
                     </TouchableOpacity>
                   )}
                 </View>
 
-                {/* Dropdown list for products search */}
+                {/* Dropdown daftar produk — ScrollView supaya opsi bisa
+                    di-scroll dan tidak terpotong layar (dulu View
+                    maxHeight 180 tanpa scroll). */}
                 {loadingProducts ? (
                   <ActivityIndicator size="small" color={Colors.primaryStart} style={{ marginVertical: 8 }} />
                 ) : products.length > 0 && !selectedProduct ? (
-                  <View style={styles.productDropdown}>
+                  <ScrollView style={styles.productDropdown} nestedScrollEnabled keyboardShouldPersistTaps="handled">
                     {products.map((p) => (
                       <TouchableOpacity
                         key={p.id}
@@ -479,12 +535,14 @@ export const StockOpnameScreen: React.FC = () => {
                           setSearchProductQuery(p.name);
                           setProducts([]);
                         }}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Pilih produk ${p.name}`}
                       >
-                        <Text style={styles.dropdownName}>{p.name}</Text>
-                        <Text style={styles.dropdownCode}>{p.code} (Stok: {p.currentStock})</Text>
+                        <Text style={styles.dropdownName} numberOfLines={1}>{p.name}</Text>
+                        <Text style={styles.dropdownCode} numberOfLines={1}>{p.code} (Stok: {p.currentStock})</Text>
                       </TouchableOpacity>
                     ))}
-                  </View>
+                  </ScrollView>
                 ) : null}
 
                 {/* Selected Product info card */}
@@ -492,9 +550,9 @@ export const StockOpnameScreen: React.FC = () => {
                   <GlassCard padding={12} style={styles.selectedProductCard} tinted>
                     <View style={styles.selectedProductRow}>
                       <Ionicons name="cube-outline" size={20} color={Colors.primaryStart} />
-                      <View>
-                        <Text style={styles.selectedName}>{selectedProduct.name}</Text>
-                        <Text style={styles.selectedStock}>Stok Tercatat: {selectedProduct.currentStock} unit</Text>
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text style={styles.selectedName} numberOfLines={1}>{selectedProduct.name}</Text>
+                        <Text style={styles.selectedStock} numberOfLines={1}>Stok Tercatat: {selectedProduct.currentStock} unit</Text>
                       </View>
                     </View>
                   </GlassCard>
@@ -546,6 +604,7 @@ export const StockOpnameScreen: React.FC = () => {
                   placeholder={adjType === 'ADJUSTMENT' ? 'Contoh: 15' : 'Contoh: 5'}
                   placeholderTextColor={Colors.textTertiary}
                   keyboardType="numeric"
+                  returnKeyType="done"
                   value={quantityStr}
                   onChangeText={setQuantityStr}
                 />
@@ -568,9 +627,6 @@ export const StockOpnameScreen: React.FC = () => {
 
               <View style={{ height: 40 }} />
             </ScrollView>
-          )}
-
-          {!showScanner && (
             <View style={styles.formFooter}>
               <GradientButton
                 title="Simpan Penyesuaian Stok"
@@ -580,10 +636,11 @@ export const StockOpnameScreen: React.FC = () => {
                 fullWidth
               />
             </View>
+            </KeyboardAvoidingView>
           )}
         </SafeAreaView>
       </Modal>
-    </View>
+    </SafeAreaView>
   );
 };
 
@@ -755,6 +812,7 @@ const styles = StyleSheet.create({
     fontSize: FontSize.lg,
     fontWeight: FontWeight.bold,
     color: Colors.textPrimary,
+    flexShrink: 1,
   },
   formContent: {
     padding: Spacing.lg,

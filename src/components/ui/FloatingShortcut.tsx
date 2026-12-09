@@ -91,6 +91,9 @@ export const FloatingShortcut: React.FC = () => {
           style={styles.mainButton} 
           onPress={toggleExpand} 
           activeOpacity={0.8}
+          accessible
+          accessibilityRole="button"
+          accessibilityLabel="Menu pintas"
         >
           <Ionicons name="apps" size={24} color="#fff" />
         </TouchableOpacity>
@@ -102,11 +105,11 @@ export const FloatingShortcut: React.FC = () => {
           <View style={styles.menuBox}>
             {/* Row 1 */}
             <View style={styles.menuRow}>
-              <TouchableOpacity style={styles.menuItem} onPress={() => navigateTo('POS')}>
+              <TouchableOpacity style={styles.menuItem} onPress={() => navigateTo('POS')} accessible accessibilityRole="button" accessibilityLabel="Kasir">
                 <View style={[styles.iconCircle, { backgroundColor: Colors.primary /* WS-9: merah merek, dulu ungu #6C63FF */ }]}><Ionicons name="calculator" size={24} color="#fff" /></View>
                 <Text style={styles.menuText}>Kasir</Text>
               </TouchableOpacity>
-              <TouchableOpacity style={styles.menuItem} onPress={() => navigateTo('Products')}>
+              <TouchableOpacity style={styles.menuItem} onPress={() => navigateTo('Products')} accessible accessibilityRole="button" accessibilityLabel="Produk">
                 <View style={styles.iconCircle}><Ionicons name="cube" size={24} color="#fff" /></View>
                 <Text style={styles.menuText}>Produk</Text>
               </TouchableOpacity>
@@ -114,11 +117,11 @@ export const FloatingShortcut: React.FC = () => {
             
             {/* Row 2 */}
             <View style={styles.menuRow}>
-              <TouchableOpacity style={styles.menuItem} onPress={() => navigateTo('History')}>
+              <TouchableOpacity style={styles.menuItem} onPress={() => navigateTo('History')} accessible accessibilityRole="button" accessibilityLabel="Riwayat">
                 <View style={styles.iconCircle}><Ionicons name="receipt" size={24} color="#fff" /></View>
                 <Text style={styles.menuText}>Riwayat</Text>
               </TouchableOpacity>
-              <TouchableOpacity style={styles.menuItem} onPress={() => navigateTo('Delivery')}>
+              <TouchableOpacity style={styles.menuItem} onPress={() => navigateTo('Delivery')} accessible accessibilityRole="button" accessibilityLabel="Surat Jalan">
                 <View style={styles.iconCircle}><Ionicons name="paper-plane" size={24} color="#fff" /></View>
                 <Text style={styles.menuText}>Surat Jalan</Text>
               </TouchableOpacity>

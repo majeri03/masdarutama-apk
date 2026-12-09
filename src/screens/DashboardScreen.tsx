@@ -136,6 +136,10 @@ export const DashboardScreen = ({ navigation }: { navigation: any }) => {
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  // UI-007 (kat. D): gagal fetch dulu diam-diam → layar menampilkan
+  // "Rp 0" dan "Semua stok aman" PALSU. loadError menandai data tidak
+  // bisa dipercaya, dan layar menampilkan pesan gagal + Coba Lagi.
+  const [loadError, setLoadError] = useState(false);
   const [lowStockProducts, setLowStockProducts] = useState<Product[]>([]);
   const [financialReport, setFinancialReport] = useState<FinancialReport | null>(null);
   const [storeName, setStoreName] = useState("TB Masdar Utama");
@@ -180,6 +184,10 @@ export const DashboardScreen = ({ navigation }: { navigation: any }) => {
         salesService.getSales({ limit: 100 }),
       ]);
 
+      // UI-007 (kat. D): kalau SEMUA sumber data gagal, tandai loadError
+      // supaya layar tidak menampilkan angka 0 / "stok aman" palsu.
+      const anyOk = [stockRes, reportRes, salesRes].some((r: any) => r?.success);
+      setLoadError(!anyOk);
       if (stockRes.success && stockRes.data) {
         setLowStockProducts(stockRes.data.products || []);
       }
@@ -201,6 +209,7 @@ export const DashboardScreen = ({ navigation }: { navigation: any }) => {
       }
     } catch (e) {
       console.warn('[DASHBOARD] Error fetching data:', e);
+      setLoadError(true);
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -237,6 +246,10 @@ export const DashboardScreen = ({ navigation }: { navigation: any }) => {
           <TouchableOpacity
             onPress={() => navigation.navigate('NotificationCenter')}
             style={{ padding: 4, position: 'relative' }}
+            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+            accessible
+            accessibilityRole="button"
+            accessibilityLabel={unreadCount > 0 ? `Notifikasi, ${unreadCount} belum dibaca` : 'Notifikasi'}
           >
             <Ionicons name="notifications-outline" size={24} color={Colors.textPrimary} />
             {unreadCount > 0 && (
@@ -297,25 +310,32 @@ export const DashboardScreen = ({ navigation }: { navigation: any }) => {
 
       {/* Metrics Row (Stat Cards) */}
       <Text style={styles.sectionTitle}>Ringkasan Transaksi Hari Ini</Text>
-      <View style={styles.statsRow}>
-        <StatCard
-          title="Omzet Kas"
-          value={`Rp ${(financialReport?.totalRevenue || 0).toLocaleString('id-ID')}`}
-          icon="cash-outline"
-          iconColor={Colors.success}
-        />
-        <StatCard
-          title="Transaksi"
-          value={financialReport?.totalTransactions || 0}
-          icon="cart-outline"
-          iconColor={Colors.info}
-        />
-      </View>
+      {loadError && !financialReport ? (
+        <GlassCard padding={16} style={styles.emptyAlert} blur={false}>
+          <Ionicons name="cloud-offline-outline" size={28} color={Colors.textTertiary} />
+          <Text style={styles.emptyAlertText}>Ringkasan hari ini gagal dimuat. Tarik ke bawah untuk memuat ulang.</Text>
+        </GlassCard>
+      ) : (
+        <View style={styles.statsRow}>
+          <StatCard
+            title="Omzet Kas"
+            value={loadError && !financialReport ? '—' : `Rp ${(financialReport?.totalRevenue || 0).toLocaleString('id-ID')}`}
+            icon="cash-outline"
+            iconColor={Colors.success}
+          />
+          <StatCard
+            title="Transaksi"
+            value={loadError && !financialReport ? '—' : financialReport?.totalTransactions || 0}
+            icon="cart-outline"
+            iconColor={Colors.info}
+          />
+        </View>
+      )}
 
       {/* Weekly Sales Bar Chart */}
       {weeklyData.length > 0 && (
         <View style={{ marginTop: Spacing.lg }}>
-          <GlassCard padding={20} style={styles.chartCard}>
+          <GlassCard padding={20} style={styles.chartCard} blur={false}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: Spacing.md }}>
               <Ionicons name="bar-chart-outline" size={18} color={Colors.primaryStart} />
               <Text style={styles.chartTitle}>Grafik Penjualan 7 Hari Terakhir</Text>
@@ -358,6 +378,10 @@ export const DashboardScreen = ({ navigation }: { navigation: any }) => {
         <TouchableOpacity
           style={styles.editToggleBtn}
           onPress={() => setEditingQuickActions((v) => !v)}
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          accessible
+          accessibilityRole="button"
+          accessibilityLabel={editingQuickActions ? 'Selesai mengubah tombol cepat' : 'Ubah tombol cepat'}
         >
           <Ionicons
             name={editingQuickActions ? 'checkmark-outline' : 'create-outline'}
@@ -374,14 +398,20 @@ export const DashboardScreen = ({ navigation }: { navigation: any }) => {
           <Text style={styles.editHintText}>
             Ketuk ✕ untuk menghapus, ↑ ↓ untuk memindah. Perubahan tersimpan otomatis.
           </Text>
-          <TouchableOpacity onPress={resetQuickActions}>
+          <TouchableOpacity
+            onPress={resetQuickActions}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            accessible
+            accessibilityRole="button"
+            accessibilityLabel="Atur ulang tombol cepat ke bawaan"
+          >
             <Text style={styles.resetText}>Atur Ulang</Text>
           </TouchableOpacity>
         </View>
       )}
 
       {visibleQuickActions.length === 0 ? (
-        <GlassCard padding={20} style={styles.emptyQuick}>
+        <GlassCard padding={20} style={styles.emptyQuick} blur={false}>
           <Ionicons name="grid-outline" size={32} color={Colors.textTertiary} />
           <Text style={styles.emptyQuickText}>Belum ada tombol cepat.</Text>
           <TouchableOpacity style={styles.addFirstBtn} onPress={openPicker}>
@@ -414,9 +444,13 @@ export const DashboardScreen = ({ navigation }: { navigation: any }) => {
                         onPress={() => {
                           if (!editingQuickActions) navigateToQuickAction(navigation, def);
                         }}
+                        accessible
+                        accessibilityRole="button"
+                        accessibilityLabel={editingQuickActions ? `Tombol cepat ${def.label}, mode ubah` : `Buka ${def.label}`}
                       >
                         <GlassCard
                           padding={16}
+                          blur={false}
                           style={[
                             styles.glassCardInner,
                             editingQuickActions && styles.glassCardInnerEditing,
@@ -425,14 +459,18 @@ export const DashboardScreen = ({ navigation }: { navigation: any }) => {
                           <View style={[styles.iconBox, { backgroundColor: def.iconBg }]}>
                             <Ionicons name={def.icon as any} size={24} color={def.iconColor} />
                           </View>
-                          <Text style={styles.gridCardTitle}>{def.label}</Text>
-                          <Text style={styles.gridCardDesc}>{def.desc}</Text>
+                          <Text style={styles.gridCardTitle} numberOfLines={2}>{def.label}</Text>
+                          <Text style={styles.gridCardDesc} numberOfLines={2}>{def.desc}</Text>
                           {editingQuickActions && (
                             <View style={styles.editActionsRow}>
                               <TouchableOpacity
                                 style={[styles.editActionBtn, index === 0 && styles.editActionBtnDisabled]}
                                 disabled={index === 0}
                                 onPress={() => moveQuickAction(index, -1)}
+                                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                                accessible
+                                accessibilityRole="button"
+                                accessibilityLabel={`Pindah ${def.label} ke atas`}
                               >
                                 <Ionicons
                                   name="arrow-up-outline"
@@ -447,6 +485,10 @@ export const DashboardScreen = ({ navigation }: { navigation: any }) => {
                                 ]}
                                 disabled={index === visibleQuickActions.length - 1}
                                 onPress={() => moveQuickAction(index, 1)}
+                                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                                accessible
+                                accessibilityRole="button"
+                                accessibilityLabel={`Pindah ${def.label} ke bawah`}
                               >
                                 <Ionicons
                                   name="arrow-down-outline"
@@ -458,9 +500,29 @@ export const DashboardScreen = ({ navigation }: { navigation: any }) => {
                                   }
                                 />
                               </TouchableOpacity>
+                              {/* UI-007 (kat. C): hapus tombol cepat tanpa
+                                  sengaja = konfigurasi hilang — minta
+                                  konfirmasi dulu. */}
                               <TouchableOpacity
                                 style={[styles.editActionBtn, styles.editRemoveBtn]}
-                                onPress={() => removeQuickAction(def.id)}
+                                onPress={() =>
+                                  Alert.alert(
+                                    'Hapus Tombol Cepat?',
+                                    `Hapus "${def.label}" dari Akses Cepat? Bisa ditambahkan lagi lewat "Tambah Fitur".`,
+                                    [
+                                      { text: 'Batal', style: 'cancel' },
+                                      {
+                                        text: 'Hapus',
+                                        style: 'destructive',
+                                        onPress: () => removeQuickAction(def.id),
+                                      },
+                                    ]
+                                  )
+                                }
+                                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                                accessible
+                                accessibilityRole="button"
+                                accessibilityLabel={`Hapus tombol cepat ${def.label}`}
                               >
                                 <Ionicons name="close-outline" size={16} color={Colors.error} />
                               </TouchableOpacity>
@@ -565,22 +627,27 @@ export const DashboardScreen = ({ navigation }: { navigation: any }) => {
         </View>
       </View>
 
-      {lowStockProducts.length === 0 ? (
-        <GlassCard padding={20} style={styles.emptyAlert}>
+      {loadError ? (
+        <GlassCard padding={20} style={styles.emptyAlert} blur={false}>
+          <Ionicons name="cloud-offline-outline" size={32} color={Colors.textTertiary} />
+          <Text style={styles.emptyAlertText}>Peringatan stok gagal dimuat. Tarik ke bawah untuk memuat ulang.</Text>
+        </GlassCard>
+      ) : lowStockProducts.length === 0 ? (
+        <GlassCard padding={20} style={styles.emptyAlert} blur={false}>
           <Ionicons name="checkmark-circle-outline" size={32} color={Colors.success} />
           <Text style={styles.emptyAlertText}>Semua stok produk dalam kondisi aman.</Text>
         </GlassCard>
       ) : (
         <View style={styles.alertList}>
           {lowStockProducts.map((item) => (
-            <GlassCard key={item.id} padding={12} style={styles.alertItem}>
+            <GlassCard key={item.id} padding={12} style={styles.alertItem} blur={false}>
               <View style={styles.alertLeft}>
                 <View style={styles.alertIconBg}>
                   <Ionicons name="warning-outline" size={20} color={Colors.error} />
                 </View>
-                <View>
-                  <Text style={styles.alertName}>{item.name}</Text>
-                  <Text style={styles.alertCode}>{item.code}</Text>
+                <View style={{ flex: 1, flexShrink: 1 }}>
+                  <Text style={styles.alertName} numberOfLines={2}>{item.name}</Text>
+                  <Text style={styles.alertCode} numberOfLines={1}>{item.code}</Text>
                 </View>
               </View>
               <View style={styles.alertRight}>
@@ -752,7 +819,7 @@ const styles = StyleSheet.create({
     color: Colors.error,
   },
   glassCardInnerEditing: {
-    height: 152,
+    height: 168,
   },
   editActionsRow: {
     flexDirection: 'row',

@@ -34,9 +34,17 @@ export const SearchBar: React.FC<SearchBarProps> = ({
       placeholder={placeholder}
       placeholderTextColor={Colors.textTertiary}
       autoCapitalize="none"
+      returnKeyType="search"
+      accessibilityLabel={placeholder}
     />
     {value.length > 0 && (
-      <TouchableOpacity onPress={onClear || (() => onChangeText(''))}>
+      <TouchableOpacity
+        onPress={onClear || (() => onChangeText(''))}
+        hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+        accessible
+        accessibilityRole="button"
+        accessibilityLabel="Hapus pencarian"
+      >
         <Ionicons name="close-circle" size={20} color={Colors.textTertiary} />
       </TouchableOpacity>
     )}
@@ -82,7 +90,7 @@ const STATUS_COLORS: Record<string, { bg: string; text: string }> = {
   PARTIAL: { bg: Colors.warningLight, text: Colors.warning },
   UNPAID: { bg: Colors.errorLight, text: Colors.error },
   OVERDUE: { bg: Colors.errorLight, text: Colors.error },
-  CANCELLED: { bg: 'rgba(107, 114, 128, 0.15)', text: '#9CA3AF' },
+  CANCELLED: { bg: 'rgba(107, 114, 128, 0.15)', text: '#6B7280' },
   RETURN: { bg: Colors.errorLight, text: Colors.error },
 };
 
@@ -208,8 +216,8 @@ export const StatCard: React.FC<StatCardProps> = ({
     <View style={[statStyles.iconBg, { backgroundColor: iconColor + '20' }]}>
       <Ionicons name={icon as any} size={22} color={iconColor} />
     </View>
-    <Text style={statStyles.value}>{value}</Text>
-    <Text style={statStyles.title}>{title}</Text>
+    <Text style={statStyles.value} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>{value}</Text>
+    <Text style={statStyles.title} numberOfLines={1}>{title}</Text>
     {trend && (
       <View style={statStyles.trendRow}>
         <Ionicons

@@ -35,6 +35,16 @@ export const InvoiceLayoutScreen: React.FC = () => {
   const previewStorePhone = storeSettings?.phone || '';
   const previewStoreTagline = storeSettings?.tagline || '';
 
+  // Tombol Simpan: cegah ketuk dua kali (isSaving).
+  const [isSaving, setIsSaving] = React.useState(false);
+  // Logo: kalau gambar gagal dimuat, tampilkan placeholder, bukan kotak rusak.
+  const [logoFailed, setLogoFailed] = React.useState(false);
+  const logoUrl = storeSettings?.logoUrl
+    ? (storeSettings.logoUrl.startsWith('http') ? storeSettings.logoUrl : `${API_BASE_URL}${storeSettings.logoUrl}`)
+    : null;
+  // Kalau URL logo berubah (mis. logo baru diunggah di web), coba muat lagi.
+  React.useEffect(() => { setLogoFailed(false); }, [logoUrl]);
+
   const [thermalMode, setThermalMode] = React.useState<'preset' | 'custom'>(
     THERMAL_PRESETS.includes(layout.paperSize) ? 'preset' : 'custom'
   );
@@ -54,6 +64,56 @@ export const InvoiceLayoutScreen: React.FC = () => {
   const [initialDocW, initialDocH] = parseDocCustom(layout.invoicePaperSize);
   const [docCustomW, setDocCustomW] = React.useState(initialDocW);
   const [docCustomH, setDocCustomH] = React.useState(initialDocH);
+
+  // Validasi lebar custom (mm) untuk onBlur: thermal 40–110, dokumen 50–500.
+  // Hanya nilai valid yang disimpan; nilai tidak valid dikembalikan ke nilai
+  // terakhir yang valid supaya tidak tersimpan angka ngawur.
+  const THERMAL_W_MIN = 40;
+  const THERMAL_W_MAX = 110;
+  const DOC_MM_MIN = 50;
+  const DOC_MM_MAX = 500;
+  const parseMm = (val: string): number | null => {
+    const n = parseFloat((val || '').replace(',', '.'));
+    return Number.isFinite(n) ? n : null;
+  };
+  const lastValidThermalW = React.useRef(thermalCustomW);
+  const lastValidDocW = React.useRef(initialDocW);
+  const lastValidDocH = React.useRef(initialDocH);
+
+  // Simpan lebar thermal custom saat keluar field (onBlur), bila valid.
+  const commitThermalCustom = () => {
+    const n = parseMm(thermalCustomW);
+    if (n !== null && n >= THERMAL_W_MIN && n <= THERMAL_W_MAX) {
+      const norm = String(n);
+      lastValidThermalW.current = norm;
+      setThermalCustomW(norm);
+      layout.updateLayout({ paperSize: `${norm}mm` });
+    } else {
+      setThermalCustomW(lastValidThermalW.current);
+      layout.updateLayout({ paperSize: `${lastValidThermalW.current}mm` });
+    }
+  };
+
+  // Simpan ukuran dokumen custom saat keluar field (onBlur), bila valid.
+  const commitDocCustom = () => {
+    const w = parseMm(docCustomW);
+    const h = parseMm(docCustomH);
+    const wOk = w !== null && w >= DOC_MM_MIN && w <= DOC_MM_MAX;
+    const hOk = h !== null && h >= DOC_MM_MIN && h <= DOC_MM_MAX;
+    if (wOk && hOk) {
+      const nw = String(w);
+      const nh = String(h);
+      lastValidDocW.current = nw;
+      lastValidDocH.current = nh;
+      setDocCustomW(nw);
+      setDocCustomH(nh);
+      layout.updateLayout({ invoicePaperSize: `${nw}mm x ${nh}mm` });
+    } else {
+      if (!wOk) setDocCustomW(lastValidDocW.current);
+      if (!hOk) setDocCustomH(lastValidDocH.current);
+      layout.updateLayout({ invoicePaperSize: `${lastValidDocW.current}mm x ${lastValidDocH.current}mm` });
+    }
+  };
 
   React.useEffect(() => {
     const fetchStore = async () => {
@@ -94,6 +154,9 @@ export const InvoiceLayoutScreen: React.FC = () => {
   // pengaturan yang sama. PUT /api/settings hanya untuk SUPER_ADMIN — role
   // lain tetap tersimpan lokal, dengan penjelasan lewat toast.
   const handleSave = async () => {
+    // Cegah simpan ganda kalau tombol diketuk dua kali.
+    if (isSaving) return;
+    setIsSaving(true);
     try {
       const res = await api.put(API_ENDPOINTS.STORE_SETTINGS, toServerInvoiceSettings(layout));
       // WS-2 (paket ke-5): jangan toast sukses bila server menjawab 200
@@ -110,16 +173,15 @@ export const InvoiceLayoutScreen: React.FC = () => {
       } else {
         AppToast.info('Tersimpan lokal', 'Pengaturan tersimpan di HP ini, tapi gagal tersinkron ke web. Coba lagi saat online.');
       }
+    } finally {
+      setIsSaving(false);
     }
   };
 
   // Mock Invoice Item Render
   const renderPreviewMockup = () => {
     const scale = layout.fontSizeScale;
-    const logoUrl = storeSettings?.logoUrl
-      ? (storeSettings.logoUrl.startsWith('http') ? storeSettings.logoUrl : `${API_BASE_URL}${storeSettings.logoUrl}`)
-      : null;
-    
+
     if (layout.layoutType === 'STRUK_KECIL') {
       return (
         <View style={styles.thermalPreview}>
@@ -149,9 +211,9 @@ export const InvoiceLayoutScreen: React.FC = () => {
 
           {/* Items */}
           <View style={styles.previewItemRow}>
-            <View>
-              <Text style={[styles.previewItemName, { fontSize: 10 * scale }]}>A PLUS Pink</Text>
-              <Text style={[styles.previewItemDetail, { fontSize: 8 * scale }]}>2 Zak x Rp 78.000</Text>
+            <View style={{ flex: 1, flexShrink: 1, marginRight: Spacing.sm }}>
+              <Text style={[styles.previewItemName, { fontSize: 10 * scale }]} numberOfLines={1}>A PLUS Pink</Text>
+              <Text style={[styles.previewItemDetail, { fontSize: 8 * scale }]} numberOfLines={1}>2 Zak x Rp 78.000</Text>
             </View>
             <Text style={[styles.previewItemPrice, { fontSize: 10 * scale }]}>Rp 156.000</Text>
           </View>
@@ -164,7 +226,7 @@ export const InvoiceLayoutScreen: React.FC = () => {
             <Text style={[styles.previewVal, { fontSize: 9 * scale }]}>Rp 156.000</Text>
           </View>
           <View style={[styles.rowBetween, { marginTop: 4 }]}>
-            <Text style={[styles.previewLabel, { fontSize: 10 * scale, fontWeight: 'bold' }]}>GRAND TOTAL</Text>
+            <Text style={[styles.previewLabel, { fontSize: 10 * scale, fontWeight: 'bold' }]}>TOTAL AKHIR</Text>
             <Text style={[styles.previewVal, { fontSize: 10 * scale, fontWeight: 'bold' }]}>Rp 156.000</Text>
           </View>
           <View style={[styles.rowBetween, { marginTop: 4 }]}>
@@ -185,7 +247,7 @@ export const InvoiceLayoutScreen: React.FC = () => {
           {layout.showFooter && (
             <View style={{ marginTop: 12, alignItems: 'center' }}>
               <Text style={[styles.previewFooterText, { fontSize: 7 * scale }]}>** TERIMA KASIH **</Text>
-              <Text style={[styles.previewFooterText, { fontSize: 6.5 * scale, textAlign: 'center' }]} numberOfLines={1}>
+              <Text style={[styles.previewFooterText, { fontSize: 6.5 * scale, textAlign: 'center' }]}>
                 {layout.footerTerms}
               </Text>
             </View>
@@ -198,9 +260,9 @@ export const InvoiceLayoutScreen: React.FC = () => {
           {/* Header */}
           {layout.showHeader && (
             <View style={[styles.rowBetween, styles.previewA4Header]}>
-              <View>
-                <Text style={styles.a4StoreName}>{previewStoreName}</Text>
-                <Text style={styles.a4StoreAddr}>{previewStoreAddress}</Text>
+              <View style={{ flex: 1, flexShrink: 1, marginRight: Spacing.sm }}>
+                <Text style={styles.a4StoreName} numberOfLines={2}>{previewStoreName}</Text>
+                <Text style={styles.a4StoreAddr} numberOfLines={2}>{previewStoreAddress}</Text>
               </View>
               <View style={{ alignItems: 'flex-end' }}>
                 <Text style={styles.a4DocType}>SURAT JALAN</Text>
@@ -227,7 +289,7 @@ export const InvoiceLayoutScreen: React.FC = () => {
             </View>
             <View style={[styles.rowBetween, styles.a4TableRow]}>
               <Text style={styles.a4Td}>1</Text>
-              <Text style={[styles.a4Td, { flex: 2, textAlign: 'left', fontWeight: 'bold', paddingLeft: Spacing.xs }]}>A PLUS Pink</Text>
+              <Text style={[styles.a4Td, { flex: 2, textAlign: 'left', fontWeight: 'bold', paddingLeft: Spacing.xs }]} numberOfLines={1}>A PLUS Pink</Text>
               <Text style={[styles.a4Td, { fontWeight: 'bold' }]}>2 Zak</Text>
             </View>
           </View>
@@ -267,8 +329,14 @@ export const InvoiceLayoutScreen: React.FC = () => {
             <View style={[styles.rowBetween, styles.previewA4Header]}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: Spacing.sm }}>
                 {layout.showLogo && (
-                  logoUrl ? (
-                    <Image source={{ uri: logoUrl }} style={{ width: 44, height: 44, borderRadius: BorderRadius.sm }} resizeMode="contain" />
+                  logoUrl && !logoFailed ? (
+                    <Image
+                      source={{ uri: logoUrl }}
+                      style={{ width: 44, height: 44, borderRadius: BorderRadius.sm }}
+                      resizeMode="contain"
+                      onError={() => setLogoFailed(true)}
+                      accessibilityLabel="Logo toko"
+                    />
                   ) : (
                     <View style={{ width: 36, height: 36, backgroundColor: Colors.error, alignItems: 'center', justifyContent: 'center', overflow: 'hidden', borderRadius: BorderRadius.sm }}>
                       {/* Stylized triangle using simple border shapes in RN */}
@@ -277,17 +345,17 @@ export const InvoiceLayoutScreen: React.FC = () => {
                     </View>
                   )
                 )}
-                <View>
-                  <Text style={styles.a4StoreName}>{previewStoreName}</Text>
-                  <Text style={styles.a4StoreAddr}>{previewStoreAddress}</Text>
-                  <Text style={styles.a4StorePhone}>Phone: {previewStorePhone}</Text>
+                <View style={{ flex: 1, flexShrink: 1 }}>
+                  <Text style={styles.a4StoreName} numberOfLines={2}>{previewStoreName}</Text>
+                  <Text style={styles.a4StoreAddr} numberOfLines={2}>{previewStoreAddress}</Text>
+                  <Text style={styles.a4StorePhone} numberOfLines={1}>Telp: {previewStorePhone}</Text>
                 </View>
               </View>
               <View style={{ alignItems: 'flex-end' }}>
                 <Text style={styles.a4DocType}>INVOICE</Text>
                 <Text style={styles.a4DocNo}>INV/20260524-0001</Text>
-                <Text style={styles.a4Meta}>Date: 24/05/2026</Text>
-                <Text style={styles.a4Meta}>Pay: CASH</Text>
+                <Text style={styles.a4Meta}>Tanggal: 24/05/2026</Text>
+                <Text style={styles.a4Meta}>Bayar: TUNAI</Text>
               </View>
             </View>
           )}
@@ -295,9 +363,9 @@ export const InvoiceLayoutScreen: React.FC = () => {
           {/* Customer Info Box */}
           {layout.showCustomerInfo && (
             <View style={styles.a4CustCard}>
-              <Text style={styles.a4CustTitle}>CUSTOMER INFO</Text>
+              <Text style={styles.a4CustTitle}>INFO PELANGGAN</Text>
               <Text style={styles.a4CustName}>Nama: Umum</Text>
-              <Text style={styles.a4CustAddr}>Address: -</Text>
+              <Text style={styles.a4CustAddr}>Alamat: -</Text>
             </View>
           )}
 
@@ -305,14 +373,14 @@ export const InvoiceLayoutScreen: React.FC = () => {
           <View style={styles.a4Table}>
             <View style={[styles.rowBetween, styles.a4TableHead]}>
               <Text style={[styles.a4Th, { flex: 0.3 }]}>No</Text>
-              <Text style={[styles.a4Th, { flex: 2, textAlign: 'left', paddingLeft: 4 }]}>Description</Text>
-              <Text style={styles.a4Th}>Qty</Text>
-              <Text style={styles.a4Th}>Price</Text>
-              <Text style={styles.a4Th}>Net</Text>
+              <Text style={[styles.a4Th, { flex: 2, textAlign: 'left', paddingLeft: 4 }]}>Deskripsi</Text>
+              <Text style={styles.a4Th}>Jml</Text>
+              <Text style={styles.a4Th}>Harga</Text>
+              <Text style={styles.a4Th}>Total</Text>
             </View>
             <View style={[styles.rowBetween, styles.a4TableRow]}>
               <Text style={[styles.a4Td, { flex: 0.3 }]}>1</Text>
-              <Text style={[styles.a4Td, { flex: 2, textAlign: 'left', fontWeight: 'bold', paddingLeft: 4 }]}>A PLUS Pink</Text>
+              <Text style={[styles.a4Td, { flex: 2, textAlign: 'left', fontWeight: 'bold', paddingLeft: 4 }]} numberOfLines={1}>A PLUS Pink</Text>
               <Text style={styles.a4Td}>2 Zak</Text>
               <Text style={styles.a4Td}>Rp 78k</Text>
               <Text style={[styles.a4Td, { fontWeight: 'bold' }]}>Rp 156k</Text>
@@ -335,7 +403,7 @@ export const InvoiceLayoutScreen: React.FC = () => {
               {layout.showSignature && (
                 <View style={{ marginTop: 15 }}>
                   <Text style={styles.a4SignTitle}>Super Admin</Text>
-                  <Text style={styles.a4SignSub}>Authorized Signature</Text>
+                  <Text style={styles.a4SignSub}>Tanda Tangan Resmi</Text>
                 </View>
               )}
             </View>
@@ -344,15 +412,15 @@ export const InvoiceLayoutScreen: React.FC = () => {
             <View style={{ flex: 1 }}>
               <View style={styles.a4TotalsTable}>
                 <View style={styles.a4TotalRow}>
-                  <Text style={styles.a4TotalLabel}>Gross</Text>
+                  <Text style={styles.a4TotalLabel}>Bruto</Text>
                   <Text style={styles.a4TotalVal}>Rp 156.000</Text>
                 </View>
                 <View style={styles.a4TotalRow}>
-                  <Text style={styles.a4TotalLabel}>Discount</Text>
+                  <Text style={styles.a4TotalLabel}>Diskon</Text>
                   <Text style={styles.a4TotalVal}>Rp 0</Text>
                 </View>
                 <View style={[styles.a4TotalRow, styles.a4GrandTotalRow]}>
-                  <Text style={styles.a4TotalLabel}>Grand Total</Text>
+                  <Text style={styles.a4TotalLabel}>Total Akhir</Text>
                   <Text style={styles.a4TotalVal}>Rp 156.000</Text>
                 </View>
               </View>
@@ -373,16 +441,16 @@ export const InvoiceLayoutScreen: React.FC = () => {
           {/* Header Box */}
           {layout.showHeader && (
             <View style={[styles.rowBetween, styles.previewA4Header, { borderBottomWidth: 1, borderColor: '#000' }]}>
-              <View>
-                <Text style={styles.a4StoreName}>{previewStoreName}</Text>
-                <Text style={styles.a4StoreAddr}>{previewStoreAddress}</Text>
-                <Text style={styles.a4StorePhone}>Phone: {previewStorePhone}</Text>
+              <View style={{ flex: 1, flexShrink: 1, marginRight: Spacing.sm }}>
+                <Text style={styles.a4StoreName} numberOfLines={2}>{previewStoreName}</Text>
+                <Text style={styles.a4StoreAddr} numberOfLines={2}>{previewStoreAddress}</Text>
+                <Text style={styles.a4StorePhone} numberOfLines={1}>Telp: {previewStorePhone}</Text>
               </View>
               <View style={{ alignItems: 'flex-end' }}>
                 <Text style={styles.a4DocType}>FAKTUR NCR</Text>
                 <Text style={styles.a4DocNo}>INV/20260524-0001</Text>
-                <Text style={styles.a4Meta}>Date: 24/05/2026</Text>
-                <Text style={styles.a4Meta}>Pay: CASH</Text>
+                <Text style={styles.a4Meta}>Tanggal: 24/05/2026</Text>
+                <Text style={styles.a4Meta}>Bayar: TUNAI</Text>
               </View>
             </View>
           )}
@@ -390,9 +458,9 @@ export const InvoiceLayoutScreen: React.FC = () => {
           {/* Customer Info Box */}
           {layout.showCustomerInfo && (
             <View style={[styles.a4CustCard, { borderWidth: 1, borderColor: '#000', borderRadius: 0 }]}>
-              <Text style={[styles.a4CustTitle, { borderBottomWidth: 1, borderColor: '#000' }]}>CUSTOMER INFO</Text>
+              <Text style={[styles.a4CustTitle, { borderBottomWidth: 1, borderColor: '#000' }]}>INFO PELANGGAN</Text>
               <Text style={styles.a4CustName}>Nama: Umum</Text>
-              <Text style={styles.a4CustAddr}>Address: -</Text>
+              <Text style={styles.a4CustAddr}>Alamat: -</Text>
             </View>
           )}
 
@@ -400,14 +468,14 @@ export const InvoiceLayoutScreen: React.FC = () => {
           <View style={[styles.a4Table, { borderWidth: 0, marginTop: 10 }]}>
             <View style={[styles.rowBetween, styles.a4TableHead, { backgroundColor: 'transparent', borderTopWidth: 1, borderBottomWidth: 1, borderColor: '#000' }]}>
               <Text style={[styles.a4Th, { flex: 0.3 }]}>No</Text>
-              <Text style={[styles.a4Th, { flex: 2, textAlign: 'left', paddingLeft: 4 }]}>Description</Text>
-              <Text style={styles.a4Th}>Qty</Text>
-              <Text style={styles.a4Th}>Price</Text>
-              <Text style={styles.a4Th}>Net</Text>
+              <Text style={[styles.a4Th, { flex: 2, textAlign: 'left', paddingLeft: 4 }]}>Deskripsi</Text>
+              <Text style={styles.a4Th}>Jml</Text>
+              <Text style={styles.a4Th}>Harga</Text>
+              <Text style={styles.a4Th}>Total</Text>
             </View>
             <View style={[styles.rowBetween, styles.a4TableRow, { borderBottomWidth: 0 }]}>
               <Text style={[styles.a4Td, { flex: 0.3 }]}>1</Text>
-              <Text style={[styles.a4Td, { flex: 2, textAlign: 'left', fontWeight: 'bold', paddingLeft: 4 }]}>A PLUS Pink</Text>
+              <Text style={[styles.a4Td, { flex: 2, textAlign: 'left', fontWeight: 'bold', paddingLeft: 4 }]} numberOfLines={1}>A PLUS Pink</Text>
               <Text style={styles.a4Td}>2 Zak</Text>
               <Text style={styles.a4Td}>Rp 78k</Text>
               <Text style={[styles.a4Td, { fontWeight: 'bold' }]}>Rp 156k</Text>
@@ -430,7 +498,7 @@ export const InvoiceLayoutScreen: React.FC = () => {
               {layout.showSignature && (
                 <View style={{ marginTop: 15 }}>
                   <Text style={styles.a4SignTitle}>Super Admin</Text>
-                  <Text style={styles.a4SignSub}>Authorized Signature</Text>
+                  <Text style={styles.a4SignSub}>Tanda Tangan Resmi</Text>
                 </View>
               )}
             </View>
@@ -439,15 +507,15 @@ export const InvoiceLayoutScreen: React.FC = () => {
             <View style={{ flex: 1 }}>
               <View style={[styles.a4TotalsTable, { borderWidth: 1, borderColor: '#000' }]}>
                 <View style={styles.a4TotalRow}>
-                  <Text style={styles.a4TotalLabel}>Gross</Text>
+                  <Text style={styles.a4TotalLabel}>Bruto</Text>
                   <Text style={styles.a4TotalVal}>Rp 156.000</Text>
                 </View>
                 <View style={styles.a4TotalRow}>
-                  <Text style={styles.a4TotalLabel}>Discount</Text>
+                  <Text style={styles.a4TotalLabel}>Diskon</Text>
                   <Text style={styles.a4TotalVal}>Rp 0</Text>
                 </View>
                 <View style={[styles.a4TotalRow, styles.a4GrandTotalRow, { backgroundColor: 'transparent', borderTopWidth: 1, borderColor: '#000' }]}>
-                  <Text style={styles.a4TotalLabel}>Grand Total</Text>
+                  <Text style={styles.a4TotalLabel}>Total Akhir</Text>
                   <Text style={styles.a4TotalVal}>Rp 156.000</Text>
                 </View>
               </View>
@@ -470,11 +538,23 @@ export const InvoiceLayoutScreen: React.FC = () => {
     <SafeAreaView style={styles.container}>
       {/* Header */}
       <View style={styles.header}>
-        <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backBtn}>
+        <TouchableOpacity
+          onPress={() => navigation.goBack()}
+          style={styles.backBtn}
+          accessibilityRole="button"
+          accessibilityLabel="Kembali"
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+        >
           <Ionicons name="arrow-back" size={24} color={Colors.textPrimary} />
         </TouchableOpacity>
-        <Text style={styles.headerTitle}>DESAIN & LAYOUT INVOICE</Text>
-        <TouchableOpacity onPress={handleReset} style={styles.resetBtn}>
+        <Text style={styles.headerTitle} numberOfLines={1}>DESAIN & LAYOUT INVOICE</Text>
+        <TouchableOpacity
+          onPress={handleReset}
+          style={styles.resetBtn}
+          accessibilityRole="button"
+          accessibilityLabel="Reset layout ke default"
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+        >
           <Ionicons name="refresh-outline" size={20} color={Colors.error} />
         </TouchableOpacity>
       </View>
@@ -509,12 +589,19 @@ export const InvoiceLayoutScreen: React.FC = () => {
                   layout.layoutType === tab.key && styles.tabButtonActive,
                 ]}
                 onPress={() => layout.updateLayout({ layoutType: tab.key })}
+                accessibilityRole="button"
+                accessibilityLabel={`Template ${tab.label}`}
+                accessibilityState={{ selected: layout.layoutType === tab.key }}
+                hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
               >
                 <Text
                   style={[
                     styles.tabButtonText,
                     layout.layoutType === tab.key && styles.tabButtonTextActive,
                   ]}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.8}
                 >
                   {tab.label}
                 </Text>
@@ -540,6 +627,10 @@ export const InvoiceLayoutScreen: React.FC = () => {
                     else layout.updateLayout({ paperSize: `${thermalCustomW}mm` });
                   }}
                   style={[styles.modeToggleBtn, thermalMode === m && styles.modeToggleBtnActive]}
+                  accessibilityRole="button"
+                  accessibilityLabel={m === 'preset' ? 'Lebar thermal pakai preset' : 'Lebar thermal custom'}
+                  accessibilityState={{ selected: thermalMode === m }}
+                  hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
                 >
                   <Text style={[styles.modeToggleTxt, thermalMode === m && styles.modeToggleTxtActive]}>
                     {m === 'preset' ? '⊞ Preset' : '✎ Custom mm'}
@@ -555,6 +646,10 @@ export const InvoiceLayoutScreen: React.FC = () => {
                     key={size}
                     onPress={() => layout.updateLayout({ paperSize: size })}
                     style={[styles.presetBtn, layout.paperSize === size && styles.presetBtnActive]}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Lebar thermal ${size}`}
+                    accessibilityState={{ selected: layout.paperSize === size }}
+                    hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
                   >
                     <Text style={[styles.presetBtnTxt, layout.paperSize === size && styles.presetBtnTxtActive]}>
                       {size}
@@ -569,11 +664,18 @@ export const InvoiceLayoutScreen: React.FC = () => {
                   value={thermalCustomW}
                   onChangeText={(val) => {
                     setThermalCustomW(val);
+                    const n = parseMm(val);
+                    if (n !== null && n >= THERMAL_W_MIN && n <= THERMAL_W_MAX) {
+                      lastValidThermalW.current = String(n);
+                    }
                     layout.updateLayout({ paperSize: `${val}mm` });
                   }}
+                  onBlur={commitThermalCustom}
                   placeholder="58"
                   placeholderTextColor={Colors.textTertiary}
                   keyboardType="numeric"
+                  returnKeyType="done"
+                  accessibilityLabel="Lebar thermal custom dalam milimeter"
                 />
                 <Text style={styles.unitLabel}>mm</Text>
                 <View style={styles.previewTag}>
@@ -597,6 +699,10 @@ export const InvoiceLayoutScreen: React.FC = () => {
                     else layout.updateLayout({ invoicePaperSize: `${docCustomW}mm x ${docCustomH}mm` });
                   }}
                   style={[styles.modeToggleBtn, docMode === m && styles.modeToggleBtnActive]}
+                  accessibilityRole="button"
+                  accessibilityLabel={m === 'preset' ? 'Ukuran dokumen pakai preset' : 'Ukuran dokumen custom'}
+                  accessibilityState={{ selected: docMode === m }}
+                  hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
                 >
                   <Text style={[styles.modeToggleTxt, docMode === m && styles.modeToggleTxtActive]}>
                     {m === 'preset' ? '⊞ Preset' : '✎ W × H mm'}
@@ -612,6 +718,10 @@ export const InvoiceLayoutScreen: React.FC = () => {
                     key={size}
                     onPress={() => layout.updateLayout({ invoicePaperSize: size })}
                     style={[styles.presetBtn, layout.invoicePaperSize === size && styles.presetBtnActive]}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Ukuran dokumen ${size}`}
+                    accessibilityState={{ selected: layout.invoicePaperSize === size }}
+                    hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
                   >
                     <Text style={[styles.presetBtnTxt, layout.invoicePaperSize === size && styles.presetBtnTxtActive]}>
                       {size}
@@ -626,11 +736,18 @@ export const InvoiceLayoutScreen: React.FC = () => {
                   value={docCustomW}
                   onChangeText={(val) => {
                     setDocCustomW(val);
+                    const n = parseMm(val);
+                    if (n !== null && n >= DOC_MM_MIN && n <= DOC_MM_MAX) {
+                      lastValidDocW.current = String(n);
+                    }
                     layout.updateLayout({ invoicePaperSize: `${val}mm x ${docCustomH}mm` });
                   }}
+                  onBlur={commitDocCustom}
                   placeholder="210"
                   placeholderTextColor={Colors.textTertiary}
                   keyboardType="numeric"
+                  returnKeyType="next"
+                  accessibilityLabel="Lebar kertas dokumen custom dalam milimeter"
                 />
                 <Text style={styles.unitLabel}>mm</Text>
                 <Text style={[styles.unitLabel, { fontSize: 18, fontWeight: 'bold', marginHorizontal: 4, color: Colors.textTertiary }]}>×</Text>
@@ -639,11 +756,18 @@ export const InvoiceLayoutScreen: React.FC = () => {
                   value={docCustomH}
                   onChangeText={(val) => {
                     setDocCustomH(val);
+                    const n = parseMm(val);
+                    if (n !== null && n >= DOC_MM_MIN && n <= DOC_MM_MAX) {
+                      lastValidDocH.current = String(n);
+                    }
                     layout.updateLayout({ invoicePaperSize: `${docCustomW}mm x ${val}mm` });
                   }}
+                  onBlur={commitDocCustom}
                   placeholder="297"
                   placeholderTextColor={Colors.textTertiary}
                   keyboardType="numeric"
+                  returnKeyType="done"
+                  accessibilityLabel="Tinggi kertas dokumen custom dalam milimeter"
                 />
                 <Text style={styles.unitLabel}>mm</Text>
               </View>
@@ -656,7 +780,7 @@ export const InvoiceLayoutScreen: React.FC = () => {
         {/* 2. Toggles Visibilitas */}
         <GlassCard padding={0} style={styles.controlGroup}>
           <View style={styles.switchRow}>
-            <View>
+            <View style={styles.switchTextWrap}>
               <Text style={styles.switchLabel}>Tampilkan Header Toko</Text>
               <Text style={styles.switchDesc}>Nama, alamat, telp di bagian atas</Text>
             </View>
@@ -675,7 +799,7 @@ export const InvoiceLayoutScreen: React.FC = () => {
               dan PDF semuanya memakai nilai itu — pengguna APK tidak bisa
               mengubahnya sama sekali. */}
           <View style={styles.switchRow}>
-            <View>
+            <View style={styles.switchTextWrap}>
               <Text style={styles.switchLabel}>Tampilkan Logo Toko</Text>
               <Text style={styles.switchDesc}>Logo di header invoice (bila sudah diunggah di web)</Text>
             </View>
@@ -690,7 +814,7 @@ export const InvoiceLayoutScreen: React.FC = () => {
           <View style={styles.divider} />
 
           <View style={styles.switchRow}>
-            <View>
+            <View style={styles.switchTextWrap}>
               <Text style={styles.switchLabel}>Tampilkan Info Pelanggan</Text>
               <Text style={styles.switchDesc}>Nama dan nomor HP pelanggan</Text>
             </View>
@@ -705,7 +829,7 @@ export const InvoiceLayoutScreen: React.FC = () => {
           <View style={styles.divider} />
 
           <View style={styles.switchRow}>
-            <View>
+            <View style={styles.switchTextWrap}>
               <Text style={styles.switchLabel}>Tampilkan Rekening Transfer</Text>
               <Text style={styles.switchDesc}>Informasi pembayaran via bank transfer</Text>
             </View>
@@ -720,7 +844,7 @@ export const InvoiceLayoutScreen: React.FC = () => {
           <View style={styles.divider} />
 
           <View style={styles.switchRow}>
-            <View>
+            <View style={styles.switchTextWrap}>
               <Text style={styles.switchLabel}>Tampilkan Tanda Tangan</Text>
               <Text style={styles.switchDesc}>Kolom persetujuan di akhir invoice</Text>
             </View>
@@ -735,7 +859,7 @@ export const InvoiceLayoutScreen: React.FC = () => {
           <View style={styles.divider} />
 
           <View style={styles.switchRow}>
-            <View>
+            <View style={styles.switchTextWrap}>
               <Text style={styles.switchLabel}>Tampilkan Ketentuan / Footer</Text>
               <Text style={styles.switchDesc}>Catatan kaki di baris paling bawah</Text>
             </View>
@@ -761,6 +885,8 @@ export const InvoiceLayoutScreen: React.FC = () => {
                 onChangeText={(val) => layout.updateLayout({ bankName: val })}
                 placeholder="Misal: BRI, BCA, Mandiri"
                 placeholderTextColor={Colors.textTertiary}
+                returnKeyType="next"
+                accessibilityLabel="Nama bank"
               />
             </View>
 
@@ -773,6 +899,8 @@ export const InvoiceLayoutScreen: React.FC = () => {
                 placeholder="Masukkan No Rekening"
                 placeholderTextColor={Colors.textTertiary}
                 keyboardType="numeric"
+                returnKeyType="next"
+                accessibilityLabel="Nomor rekening"
               />
             </View>
 
@@ -784,6 +912,8 @@ export const InvoiceLayoutScreen: React.FC = () => {
                 onChangeText={(val) => layout.updateLayout({ bankHolder: val })}
                 placeholder="Masukkan nama pemilik"
                 placeholderTextColor={Colors.textTertiary}
+                returnKeyType="done"
+                accessibilityLabel="Nama pemilik rekening"
               />
             </View>
           </GlassCard>
@@ -803,13 +933,17 @@ export const InvoiceLayoutScreen: React.FC = () => {
           </GlassCard>
         )}
 
-        {/* FontSize Selector */}
+        {/* FontSize Selector — hanya untuk Struk Thermal */}
         <GlassCard padding={16} style={styles.controlGroup}>
-          <Text style={styles.formGroupTitle}>Ukuran Font Cetak ({layout.fontSizeScale.toFixed(1)}x)</Text>
+          <Text style={styles.formGroupTitle}>Ukuran Font Cetak — hanya Struk Thermal ({layout.fontSizeScale.toFixed(1)}x)</Text>
+          <Text style={[styles.refText, { marginTop: 0, marginBottom: Spacing.sm }]}>Skala ini hanya mengubah ukuran huruf di Struk Thermal, tidak mengubah Invoice A4, Surat Jalan, atau Faktur NCR.</Text>
           <View style={styles.rowBetween}>
             <TouchableOpacity
               onPress={() => layout.updateLayout({ fontSizeScale: Math.max(0.6, layout.fontSizeScale - 0.1) })}
               style={styles.scaleBtn}
+              accessibilityRole="button"
+              accessibilityLabel="Kurangi skala font"
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
             >
               <Ionicons name="remove-circle-outline" size={24} color={Colors.primaryStart} />
             </TouchableOpacity>
@@ -817,6 +951,9 @@ export const InvoiceLayoutScreen: React.FC = () => {
             <TouchableOpacity
               onPress={() => layout.updateLayout({ fontSizeScale: Math.min(1.6, layout.fontSizeScale + 0.1) })}
               style={styles.scaleBtn}
+              accessibilityRole="button"
+              accessibilityLabel="Tambah skala font"
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
             >
               <Ionicons name="add-circle-outline" size={24} color={Colors.primaryStart} />
             </TouchableOpacity>
@@ -825,7 +962,14 @@ export const InvoiceLayoutScreen: React.FC = () => {
 
         {/* Action button */}
         <View style={{ marginTop: Spacing.md, marginBottom: Spacing['3xl'] }}>
-          <GradientButton title="Simpan Semua Pengaturan" onPress={handleSave} variant="primary" fullWidth />
+          <GradientButton
+            title={isSaving ? 'Menyimpan...' : 'Simpan Semua Pengaturan'}
+            onPress={handleSave}
+            variant="primary"
+            fullWidth
+            loading={isSaving}
+            disabled={isSaving}
+          />
         </View>
 
       </ScrollView>
@@ -859,6 +1003,7 @@ const styles = StyleSheet.create({
     fontWeight: FontWeight.bold,
     color: Colors.textPrimary,
     letterSpacing: 0.5,
+    flexShrink: 1,
   },
   scroll: {
     flex: 1,
@@ -922,6 +1067,12 @@ const styles = StyleSheet.create({
     fontWeight: FontWeight.semibold,
     color: Colors.textPrimary,
     marginBottom: 2,
+  },
+  // Bungkus teks switch supaya teks panjang membungkus, bukan mendorong switch.
+  switchTextWrap: {
+    flex: 1,
+    flexShrink: 1,
+    marginRight: Spacing.sm,
   },
   switchDesc: {
     fontSize: 10,

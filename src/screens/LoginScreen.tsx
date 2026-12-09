@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -36,6 +36,8 @@ export const LoginScreen: React.FC = () => {
   const [isUnverified, setIsUnverified] = useState(false);
   const navigation = useNavigation<any>();
   const { login, isLoading } = useAuthStore();
+  // UI-007 (kat. C): tombol Enter di email memindahkan fokus ke password.
+  const passwordRef = useRef<TextInput>(null);
 
   // FIX (25 Nov 2026, WS-5 logo OTP login): ukuran logo responsif —
   // 28% lebar layar, dibatasi 76–112. Sebelumnya logo 120x120 tetap,
@@ -195,7 +197,7 @@ export const LoginScreen: React.FC = () => {
                     />
                   )}
                   <Text style={styles.title}>{storeName}</Text>
-                  <Text style={styles.subtitle}>Point of Sale & Inventory Management</Text>
+                  <Text style={styles.subtitle}>Kasir &amp; Manajemen Stok</Text>
                 </View>
 
                 <Text style={styles.cardTitle}>Masuk Kasir</Text>
@@ -215,6 +217,9 @@ export const LoginScreen: React.FC = () => {
                       autoCapitalize="none"
                       keyboardType="email-address"
                       autoComplete="email"
+                      returnKeyType="next"
+                      onSubmitEditing={() => passwordRef.current?.focus()}
+                      blurOnSubmit={false}
                       accessible
                       accessibilityLabel="Email"
                     />
@@ -227,6 +232,7 @@ export const LoginScreen: React.FC = () => {
                   <View style={styles.inputWrapper}>
                     <Ionicons name="lock-closed-outline" size={20} color={Colors.textTertiary} />
                     <TextInput
+                      ref={passwordRef}
                       style={styles.input}
                       placeholder="Masukkan password Anda"
                       placeholderTextColor={Colors.textTertiary}
@@ -235,11 +241,18 @@ export const LoginScreen: React.FC = () => {
                       secureTextEntry={!showPassword}
                       autoCapitalize="none"
                       autoComplete="password"
+                      returnKeyType="done"
+                      onSubmitEditing={handleLogin}
                       accessible
                       accessibilityLabel="Password"
                     />
-                    <TouchableWithoutFeedback
+                    {/* UI-007 (kat. C): tombol mata dulu TouchableWithoutFeedback
+                        (tanpa hitSlop/feedback sentuh) — kini TouchableOpacity
+                        dengan target sentuh 44dp. */}
+                    <TouchableOpacity
                       onPress={() => setShowPassword(!showPassword)}
+                      hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+                      style={{ padding: 6, minWidth: 32, minHeight: 32, alignItems: 'center', justifyContent: 'center' }}
                       accessible
                       accessibilityRole="button"
                       accessibilityLabel={showPassword ? 'Sembunyikan password' : 'Tampilkan password'}
@@ -249,7 +262,7 @@ export const LoginScreen: React.FC = () => {
                         size={20}
                         color={Colors.textTertiary}
                       />
-                    </TouchableWithoutFeedback>
+                    </TouchableOpacity>
                   </View>
                 </View>
 

@@ -11,6 +11,8 @@ import {
   Alert,
   ActivityIndicator,
   RefreshControl,
+  KeyboardAvoidingView,
+  Platform,
 } from 'react-native';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -74,6 +76,9 @@ export const PurchaseScreen: React.FC = () => {
   const { isAdmin } = useAuthStore();
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  // UI: gagal muat jangan tampil daftar kosong palsu — tampilkan pesan
+  // gagal + tombol "Coba Lagi".
+  const [loadError, setLoadError] = useState(false);
   const [purchases, setPurchases] = useState<PurchaseOrder[]>([]);
   const [search, setSearch] = useState('');
   // QA fix m-24: pencarian di-debounce 300ms supaya tidak memanggil API
@@ -93,6 +98,9 @@ export const PurchaseScreen: React.FC = () => {
 
   // Create PO Modal
   const [showCreateModal, setShowCreateModal] = useState(false);
+  // Guard double-submit: ketuk dua kali tombol Simpan PO tidak boleh
+  // membuat 2 PO (tombol disabled + loading selama proses simpan).
+  const [isCreatingPO, setIsCreatingPO] = useState(false);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [selectedSupplierId, setSelectedSupplierId] = useState('');
   const [purchaseDate, setPurchaseDate] = useState<Date | null>(new Date());
@@ -139,6 +147,9 @@ export const PurchaseScreen: React.FC = () => {
     }
   };
   const [purchasePrice, setPurchasePrice] = useState('0');
+  // Pesan inline kalau harga beli 0 / negatif / kosong / bukan angka —
+  // tampil dekat field, bukan Alert yang menutupi form.
+  const [priceError, setPriceError] = useState<string | null>(null);
   const [itemDiscount, setItemDiscount] = useState('0');
   const [poItems, setPoItems] = useState<Array<{
     productId: string;
@@ -158,6 +169,7 @@ export const PurchaseScreen: React.FC = () => {
     } else {
       setLoadingMore(true);
     }
+    setLoadError(false);
     try {
       const res = await purchaseService.getPurchases({
         search: debouncedSearch || undefined,
@@ -176,9 +188,12 @@ export const PurchaseScreen: React.FC = () => {
         if (res.pagination) {
           setTotalPages(res.pagination.totalPages || 1);
         }
+      } else {
+        setLoadError(true);
       }
     } catch (e) {
       console.warn('[PURCHASE] Error loading POs:', e);
+      setLoadError(true);
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -254,10 +269,14 @@ export const PurchaseScreen: React.FC = () => {
       AppToast.error('Peringatan', 'Kuantitas harus lebih dari 0.');
       return;
     }
-    if (!purchasePrice || purchasePrice === '') {
-      AppToast.error('Peringatan', 'Harga beli wajib diisi.');
+    // Harga beli wajib lebih dari 0 — pesan inline dekat field, bukan
+    // Alert, supaya form tetap terlihat dan bisa langsung diperbaiki.
+    const priceNum = Number(purchasePrice);
+    if (!purchasePrice || purchasePrice.trim() === '' || isNaN(priceNum) || priceNum <= 0) {
+      setPriceError('Harga beli harus lebih dari 0 (Rp).');
       return;
     }
+    setPriceError(null);
 
     const product = selectedProduct;
     if (!product) return;
@@ -323,11 +342,14 @@ export const PurchaseScreen: React.FC = () => {
     setSelectedUnitId('');
     setQuantity('1');
     setPurchasePrice('0');
+    setPriceError(null);
     setItemDiscount('0');
     setSearchProductQuery('');
   };
 
   const handleCreatePO = async () => {
+    // Guard double-submit: abaikan ketukan kedua selama simpan berjalan.
+    if (isCreatingPO) return;
     if (!selectedSupplierId) {
       AppToast.error('Peringatan', 'Silakan pilih supplier terlebih dahulu.');
       return;
@@ -337,6 +359,7 @@ export const PurchaseScreen: React.FC = () => {
       return;
     }
 
+    setIsCreatingPO(true);
     try {
       const payload = {
         supplierId: selectedSupplierId,
@@ -360,19 +383,31 @@ export const PurchaseScreen: React.FC = () => {
       if (res.success) {
         AppToast.success('Sukses', res.message || 'Purchase Order berhasil dibuat!');
         setShowCreateModal(false);
-        // Reset form
+        // Reset form PO lengkap — semua field kembali kosong/default,
+        // termasuk daftar item dan form tambah barang.
         setSelectedSupplierId('');
+        setPurchaseDate(new Date());
+        setPaymentMethod('CREDIT');
         setPoItems([]);
         setGlobalDiscount('0');
         setGlobalTaxPercent('0');
         setPaidAmount('0');
         setNotes('');
+        setSelectedProduct(null);
+        setSelectedUnitId('');
+        setQuantity('1');
+        setPurchasePrice('0');
+        setPriceError(null);
+        setItemDiscount('0');
+        setSearchProductQuery('');
         loadData();
       } else {
         AppToast.error('Gagal', res.error || 'Gagal membuat Purchase Order.');
       }
     } catch (e) {
       AppToast.error('Error', 'Terjadi kesalahan sistem.');
+    } finally {
+      setIsCreatingPO(false);
     }
   };
 
@@ -527,6 +562,40 @@ export const PurchaseScreen: React.FC = () => {
     );
   };
 
+  // Tanggal WITA + guard tanggal invalid: data rusak tidak boleh tampil
+  // "Invalid Date" di tabel maupun detail.
+  const formatWitaDateShort = (value: string | null | undefined) => {
+    if (!value) return '-';
+    const d = new Date(value);
+    if (isNaN(d.getTime())) return '-';
+    try {
+      return d.toLocaleDateString('id-ID', {
+        timeZone: 'Asia/Makassar',
+        day: '2-digit',
+        month: '2-digit',
+        year: '2-digit',
+      });
+    } catch {
+      return '-';
+    }
+  };
+
+  const formatWitaDateLong = (value: string | null | undefined) => {
+    if (!value) return '-';
+    const d = new Date(value);
+    if (isNaN(d.getTime())) return '-';
+    try {
+      return d.toLocaleDateString('id-ID', {
+        timeZone: 'Asia/Makassar',
+        day: '2-digit',
+        month: 'long',
+        year: 'numeric',
+      });
+    } catch {
+      return '-';
+    }
+  };
+
   const getStatusColor = (status: string) => {
     switch (status) {
       case 'PENDING':
@@ -554,23 +623,23 @@ export const PurchaseScreen: React.FC = () => {
         }}
         style={[styles.tableRow, isEven && styles.tableRowEven]}
       >
-        <Text style={[styles.tableCell, { flex: 1.2 }]} numberOfLines={1}>
-          {new Date(item.purchaseDate).toLocaleDateString('id-ID', {
-            day: '2-digit', month: '2-digit', year: '2-digit'
-          })}
+        <Text style={[styles.tableCell, { flex: 1.1 }]} numberOfLines={1}>
+          {formatWitaDateShort(item.purchaseDate)}
         </Text>
-        <Text style={[styles.tableCell, { flex: 2, fontWeight: 'bold' }]} numberOfLines={1}>
+        <Text style={[styles.tableCell, { flex: 1.9, fontWeight: 'bold' }]} numberOfLines={1}>
           {item.poNumber}
         </Text>
-        <Text style={[styles.tableCell, { flex: 2.5 }]} numberOfLines={1}>
+        <Text style={[styles.tableCell, { flex: 2.4 }]} numberOfLines={1}>
           {item.supplier.name}
         </Text>
-        <Text style={[styles.tableCell, { flex: 2.5, textAlign: 'right' }]} numberOfLines={1}>
+        <Text style={[styles.tableCell, { flex: 2.3, textAlign: 'right' }]} numberOfLines={1}>
           {item.grandTotal.toLocaleString('id-ID')}
         </Text>
-        <View style={{ flex: 1.5, alignItems: 'center', justifyContent: 'center' }}>
+        <View style={{ flex: 1.7, alignItems: 'center', justifyContent: 'center' }}>
           <View style={[styles.statusBadgeSm, { backgroundColor: statusColor + '20' }]}>
-            <Text style={[styles.statusTextSm, { color: statusColor }]}>{item.status}</Text>
+            <Text style={[styles.statusTextSm, { color: statusColor }]} numberOfLines={1} adjustsFontSizeToFit>
+              {item.status}
+            </Text>
           </View>
         </View>
       </TouchableOpacity>
@@ -579,18 +648,36 @@ export const PurchaseScreen: React.FC = () => {
 
   const activeProduct = selectedProduct;
 
+  // Ada filter aktif? Dipakai teks kosong yang jujur (bukan "tidak ada
+  // data" padahal hanya filter yang tidak cocok).
+  const hasActiveFilter = search !== '' || statusFilter !== '';
+
   return (
     <SafeAreaView style={styles.container}>
       {/* Header */}
       <View style={styles.header}>
-        <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backBtn}>
+        <TouchableOpacity
+          onPress={() => navigation.goBack()}
+          style={styles.backBtn}
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          accessible
+          accessibilityRole="button"
+          accessibilityLabel="Kembali"
+        >
           <Ionicons name="arrow-back" size={24} color={Colors.textPrimary} />
         </TouchableOpacity>
-        <Text style={styles.headerTitle}>MANAJEMEN PO BARANG</Text>
+        <Text style={styles.headerTitle} numberOfLines={1}>MANAJEMEN PO BARANG</Text>
         {/* QA fix M-39: tombol Buat PO hanya untuk ADMIN/SUPER_ADMIN —
             backend selalu menolak (403) kalau kasir yang membuat PO. */}
         {isAdmin() ? (
-          <TouchableOpacity onPress={() => setShowCreateModal(true)} style={styles.addBtn}>
+          <TouchableOpacity
+            onPress={() => setShowCreateModal(true)}
+            style={styles.addBtn}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            accessible
+            accessibilityRole="button"
+            accessibilityLabel="Buat PO baru"
+          >
             <Ionicons name="add" size={24} color={Colors.primaryStart} />
           </TouchableOpacity>
         ) : (
@@ -611,6 +698,9 @@ export const PurchaseScreen: React.FC = () => {
               setSearch(text);
             }}
             onSubmitEditing={() => loadData(1, true)}
+            returnKeyType="search"
+            accessible
+            accessibilityLabel="Cari nomor PO atau supplier"
           />
         </View>
 
@@ -638,15 +728,27 @@ export const PurchaseScreen: React.FC = () => {
         <View style={styles.loadingContainer}>
           <ActivityIndicator size="large" color={Colors.primaryStart} />
         </View>
+      ) : loadError && purchases.length === 0 ? (
+        <View style={styles.emptyContainer}>
+          <Ionicons name="cloud-offline-outline" size={48} color={Colors.textTertiary} />
+          <Text style={styles.emptyTitle}>Gagal memuat Purchase Order</Text>
+          <Text style={styles.emptyDesc}>Periksa koneksi internet, lalu coba lagi.</Text>
+          <GradientButton
+            title="Coba Lagi"
+            onPress={() => loadData(1, true)}
+            size="sm"
+            style={{ marginTop: Spacing.sm }}
+          />
+        </View>
       ) : (
         <View style={styles.tableContainer}>
           {/* Header Tabel */}
           <View style={styles.tableHeader}>
-            <Text style={[styles.tableHeaderText, { flex: 1.2 }]}>Tgl</Text>
-            <Text style={[styles.tableHeaderText, { flex: 2 }]}>No. PO</Text>
-            <Text style={[styles.tableHeaderText, { flex: 2.5 }]}>Supplier</Text>
-            <Text style={[styles.tableHeaderText, { flex: 2.5, textAlign: 'right' }]}>Total (Rp)</Text>
-            <Text style={[styles.tableHeaderText, { flex: 1.5, textAlign: 'center' }]}>Status</Text>
+            <Text style={[styles.tableHeaderText, { flex: 1.1 }]} numberOfLines={1}>Tgl</Text>
+            <Text style={[styles.tableHeaderText, { flex: 1.9 }]} numberOfLines={1}>No. PO</Text>
+            <Text style={[styles.tableHeaderText, { flex: 2.4 }]} numberOfLines={1}>Supplier</Text>
+            <Text style={[styles.tableHeaderText, { flex: 2.3, textAlign: 'right' }]} numberOfLines={1}>Total (Rp)</Text>
+            <Text style={[styles.tableHeaderText, { flex: 1.7, textAlign: 'center' }]} numberOfLines={1}>Status</Text>
           </View>
 
           <FlatList
@@ -674,7 +776,14 @@ export const PurchaseScreen: React.FC = () => {
             ListEmptyComponent={
               <View style={styles.emptyContainer}>
                 <Ionicons name="receipt-outline" size={48} color={Colors.textTertiary} />
-                <Text style={styles.emptyText}>Tidak ada data Purchase Order ditemukan.</Text>
+                <Text style={styles.emptyTitle}>
+                  {hasActiveFilter ? 'PO tidak ditemukan' : 'Belum ada Purchase Order'}
+                </Text>
+                <Text style={styles.emptyDesc}>
+                  {hasActiveFilter
+                    ? 'Coba kata kunci atau filter status lain.'
+                    : 'Purchase Order yang dibuat akan tampil di sini.'}
+                </Text>
               </View>
             }
           />
@@ -686,12 +795,26 @@ export const PurchaseScreen: React.FC = () => {
         {selectedPO && (
           <SafeAreaView style={styles.modalContainer}>
             <View style={styles.modalHeader}>
-              <TouchableOpacity onPress={() => setShowDetailsModal(false)} style={styles.backBtn}>
+              <TouchableOpacity
+                onPress={() => setShowDetailsModal(false)}
+                style={styles.backBtn}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                accessible
+                accessibilityRole="button"
+                accessibilityLabel="Kembali"
+              >
                 <Ionicons name="arrow-back" size={24} color={Colors.textPrimary} />
               </TouchableOpacity>
-              <Text style={styles.modalHeaderTitle}>Detail Purchase Order</Text>
+              <Text style={styles.modalHeaderTitle} numberOfLines={1}>Detail Purchase Order</Text>
               {selectedPO.status === 'PENDING' && isAdmin() ? (
-                <TouchableOpacity onPress={() => handleDeletePO(selectedPO.id)} style={styles.deleteBtn}>
+                <TouchableOpacity
+                  onPress={() => handleDeletePO(selectedPO.id)}
+                  style={styles.deleteBtn}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  accessible
+                  accessibilityRole="button"
+                  accessibilityLabel="Hapus Purchase Order"
+                >
                   <Ionicons name="trash-outline" size={20} color={Colors.error} />
                 </TouchableOpacity>
               ) : (
@@ -699,10 +822,10 @@ export const PurchaseScreen: React.FC = () => {
               )}
             </View>
 
-            <ScrollView style={styles.modalScroll} contentContainerStyle={styles.modalContent}>
+            <ScrollView keyboardShouldPersistTaps="handled" style={styles.modalScroll} contentContainerStyle={styles.modalContent}>
               <GlassCard padding={16} style={styles.detailsCard}>
                 <View style={styles.rowBetween}>
-                  <Text style={styles.detailsPoNum}>{selectedPO.poNumber}</Text>
+                  <Text style={styles.detailsPoNum} numberOfLines={1}>{selectedPO.poNumber}</Text>
                   <View style={[styles.statusBadge, { backgroundColor: getStatusColor(selectedPO.status) + '15', borderColor: getStatusColor(selectedPO.status) }]}>
                     <Text style={[styles.statusText, { color: getStatusColor(selectedPO.status) }]}>{selectedPO.status}</Text>
                   </View>
@@ -711,22 +834,22 @@ export const PurchaseScreen: React.FC = () => {
                 <View style={styles.divider} />
 
                 <Text style={styles.detailsLabel}>SUPPLIER</Text>
-                <Text style={styles.detailsVal}>{selectedPO.supplier.name}</Text>
-                {selectedPO.supplier.phone && <Text style={styles.detailsSubVal}>Telp: {selectedPO.supplier.phone}</Text>}
-                {selectedPO.supplier.address && <Text style={styles.detailsSubVal}>Alamat: {selectedPO.supplier.address}</Text>}
+                <Text style={styles.detailsVal} numberOfLines={1}>{selectedPO.supplier.name}</Text>
+                {selectedPO.supplier.phone && <Text style={styles.detailsSubVal} numberOfLines={1}>Telp: {selectedPO.supplier.phone}</Text>}
+                {selectedPO.supplier.address && <Text style={styles.detailsSubVal} numberOfLines={2}>Alamat: {selectedPO.supplier.address}</Text>}
 
                 <View style={styles.divider} />
 
                 <View style={styles.rowBetween}>
-                  <View>
+                  <View style={{ flexShrink: 1 }}>
                     <Text style={styles.detailsLabel}>TANGGAL PO</Text>
                     <Text style={styles.detailsVal}>
-                      {new Date(selectedPO.purchaseDate).toLocaleDateString('id-ID', { timeZone: 'Asia/Makassar', day: '2-digit', month: 'long', year: 'numeric' })}
+                      {formatWitaDateLong(selectedPO.purchaseDate)}
                     </Text>
                   </View>
-                  <View style={{ alignItems: 'flex-end' }}>
+                  <View style={{ alignItems: 'flex-end', flexShrink: 1 }}>
                     <Text style={styles.detailsLabel}>ADMIN PEMBUAT</Text>
-                    <Text style={styles.detailsVal}>{selectedPO.admin.name}</Text>
+                    <Text style={styles.detailsVal} numberOfLines={1}>{selectedPO.admin.name}</Text>
                   </View>
                 </View>
 
@@ -747,8 +870,8 @@ export const PurchaseScreen: React.FC = () => {
                     {index > 0 && <View style={styles.divider} />}
                     <View style={styles.rowBetween}>
                       <View style={{ flex: 1.2 }}>
-                        <Text style={styles.itemName}>{item.product.name}</Text>
-                        <Text style={styles.itemCode}>{item.product.code} • {item.unit?.name}</Text>
+                        <Text style={styles.itemName} numberOfLines={1}>{item.product.name}</Text>
+                        <Text style={styles.itemCode} numberOfLines={1}>{item.product.code} • {item.unit?.name}</Text>
                       </View>
                       <View style={{ alignItems: 'flex-end', flex: 1 }}>
                         <Text style={styles.itemQty}>{item.quantity} {item.unit?.name}</Text>
@@ -822,13 +945,24 @@ export const PurchaseScreen: React.FC = () => {
       <Modal visible={showCreateModal} animationType="slide" onRequestClose={() => setShowCreateModal(false)}>
         <SafeAreaView style={styles.modalContainer}>
           <View style={styles.modalHeader}>
-            <TouchableOpacity onPress={() => setShowCreateModal(false)} style={styles.backBtn}>
+            <TouchableOpacity
+              onPress={() => setShowCreateModal(false)}
+              style={styles.backBtn}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessible
+              accessibilityRole="button"
+              accessibilityLabel="Kembali"
+            >
               <Ionicons name="arrow-back" size={24} color={Colors.textPrimary} />
             </TouchableOpacity>
-            <Text style={styles.modalHeaderTitle}>Buat PO Barang Baru</Text>
+            <Text style={styles.modalHeaderTitle} numberOfLines={1}>Buat PO Barang Baru</Text>
             <View style={{ width: 24 }} />
           </View>
 
+          <KeyboardAvoidingView
+            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+            style={{ flex: 1 }}
+          >
           <ScrollView keyboardShouldPersistTaps="handled" style={styles.modalScroll} contentContainerStyle={styles.modalContent}>
             <GlassCard padding={16} style={styles.createCard}>
               <Text style={styles.formGroupTitle}>Informasi PO</Text>
@@ -900,6 +1034,9 @@ export const PurchaseScreen: React.FC = () => {
                   placeholder="Keterangan PO barang dsb."
                   placeholderTextColor={Colors.textTertiary}
                   multiline
+                  returnKeyType="done"
+                  accessible
+                  accessibilityLabel="Catatan PO"
                 />
               </View>
             </GlassCard>
@@ -922,6 +1059,9 @@ export const PurchaseScreen: React.FC = () => {
                         loadSearchProducts(text);
                       }
                     }}
+                    returnKeyType="search"
+                    accessible
+                    accessibilityLabel="Cari produk"
                   />
                   {searchProductQuery.length > 0 && (
                     <TouchableOpacity
@@ -931,6 +1071,10 @@ export const PurchaseScreen: React.FC = () => {
                         setProducts([]);
                       }}
                       style={{ position: 'absolute', right: 12 }}
+                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                      accessible
+                      accessibilityRole="button"
+                      accessibilityLabel="Hapus pencarian produk"
                     >
                       <Ionicons name="close-circle" size={20} color={Colors.textTertiary} />
                     </TouchableOpacity>
@@ -966,8 +1110,8 @@ export const PurchaseScreen: React.FC = () => {
                             setProducts([]);
                           }}
                         >
-                          <Text style={{ fontSize: FontSize.sm, fontWeight: FontWeight.bold, color: Colors.textPrimary }}>{p.name}</Text>
-                          <Text style={{ fontSize: FontSize.xs, color: Colors.textTertiary, marginTop: 2 }}>{p.code} (Stok: {p.currentStock})</Text>
+                          <Text style={{ fontSize: FontSize.sm, fontWeight: FontWeight.bold, color: Colors.textPrimary }} numberOfLines={1}>{p.name}</Text>
+                          <Text style={{ fontSize: FontSize.xs, color: Colors.textTertiary, marginTop: 2 }} numberOfLines={1}>{p.code} (Stok: {p.currentStock})</Text>
                         </TouchableOpacity>
                       ))}
                     </ScrollView>
@@ -980,8 +1124,8 @@ export const PurchaseScreen: React.FC = () => {
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: Spacing.md }}>
                       <Ionicons name="cube-outline" size={20} color={Colors.primaryStart} />
                       <View>
-                        <Text style={{ fontSize: FontSize.sm, fontWeight: FontWeight.bold, color: Colors.textPrimary }}>{selectedProduct.name}</Text>
-                        <Text style={{ fontSize: FontSize.xs, color: Colors.textSecondary }}>Stok Tercatat: {selectedProduct.currentStock} unit</Text>
+                        <Text style={{ fontSize: FontSize.sm, fontWeight: FontWeight.bold, color: Colors.textPrimary }} numberOfLines={1}>{selectedProduct.name}</Text>
+                        <Text style={{ fontSize: FontSize.xs, color: Colors.textSecondary }} numberOfLines={1}>Stok Tercatat: {selectedProduct.currentStock} unit</Text>
                       </View>
                     </View>
                   </GlassCard>
@@ -1017,16 +1161,26 @@ export const PurchaseScreen: React.FC = () => {
                     value={quantity}
                     onChangeText={setQuantity}
                     keyboardType="numeric"
+                    returnKeyType="next"
+                    accessible
+                    accessibilityLabel="Kuantitas"
                   />
                 </View>
                 <View style={{ flex: 1.5, marginRight: Spacing.sm }}>
                   <Text style={styles.inputLabel}>Harga Beli (Rp)</Text>
                   <TextInput
-                    style={styles.textInput}
+                    style={[styles.textInput, priceError ? styles.inputError : null]}
                     value={purchasePrice}
-                    onChangeText={setPurchasePrice}
+                    onChangeText={(text) => {
+                      setPurchasePrice(text);
+                      if (priceError && Number(text) > 0) setPriceError(null);
+                    }}
                     keyboardType="numeric"
+                    returnKeyType="next"
+                    accessible
+                    accessibilityLabel="Harga beli dalam Rupiah"
                   />
+                  {priceError ? <Text style={styles.fieldError}>{priceError}</Text> : null}
                 </View>
               </View>
 
@@ -1038,6 +1192,9 @@ export const PurchaseScreen: React.FC = () => {
                     value={itemDiscount}
                     onChangeText={setItemDiscount}
                     keyboardType="numeric"
+                    returnKeyType="done"
+                    accessible
+                    accessibilityLabel="Diskon item dalam Rupiah"
                   />
                 </View>
                 <GradientButton
@@ -1061,15 +1218,19 @@ export const PurchaseScreen: React.FC = () => {
                     {index > 0 && <View style={styles.divider} />}
                     <View style={styles.rowBetween}>
                       <View style={{ flex: 1.2 }}>
-                        <Text style={styles.itemName}>{item.productName}</Text>
-                        <Text style={styles.itemCode}>{item.productCode} • {item.unitName}</Text>
+                        <Text style={styles.itemName} numberOfLines={1}>{item.productName}</Text>
+                        <Text style={styles.itemCode} numberOfLines={1}>{item.productCode} • {item.unitName}</Text>
                       </View>
                       <View style={{ alignItems: 'flex-end', flex: 1, marginRight: Spacing.sm }}>
-                        <Text style={styles.itemQty}>{item.quantity} {item.unitName}</Text>
-                        <Text style={styles.itemPrice}>@Rp {item.unitPrice.toLocaleString('id-ID')}</Text>
+                        <Text style={styles.itemQty} numberOfLines={1}>{item.quantity} {item.unitName}</Text>
+                        <Text style={styles.itemPrice} numberOfLines={1}>@Rp {item.unitPrice.toLocaleString('id-ID')}</Text>
                       </View>
                       <TouchableOpacity
                         onPress={() => setPoItems(poItems.filter((_, i) => i !== index))}
+                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                        accessible
+                        accessibilityRole="button"
+                        accessibilityLabel={`Hapus ${item.productName} dari PO`}
                       >
                         <Ionicons name="trash-outline" size={18} color={Colors.error} />
                       </TouchableOpacity>
@@ -1095,6 +1256,9 @@ export const PurchaseScreen: React.FC = () => {
                   value={globalDiscount}
                   onChangeText={setGlobalDiscount}
                   keyboardType="numeric"
+                  returnKeyType="next"
+                  accessible
+                  accessibilityLabel="Diskon global dalam Rupiah"
                 />
               </View>
 
@@ -1105,6 +1269,9 @@ export const PurchaseScreen: React.FC = () => {
                   value={globalTaxPercent}
                   onChangeText={setGlobalTaxPercent}
                   keyboardType="numeric"
+                  returnKeyType="next"
+                  accessible
+                  accessibilityLabel="Pajak dalam persen"
                 />
               </View>
 
@@ -1124,6 +1291,9 @@ export const PurchaseScreen: React.FC = () => {
                   value={paidAmount}
                   onChangeText={setPaidAmount}
                   keyboardType="numeric"
+                  returnKeyType="done"
+                  accessible
+                  accessibilityLabel="Jumlah dibayar dalam Rupiah"
                 />
               </View>
 
@@ -1137,11 +1307,19 @@ export const PurchaseScreen: React.FC = () => {
 
             {/* Actions */}
             <View style={{ gap: Spacing.md, marginTop: Spacing.xl, marginBottom: Spacing['3xl'] }}>
-              <GradientButton title="Simpan Purchase Order" onPress={handleCreatePO} variant="success" fullWidth />
+              <GradientButton
+                title={isCreatingPO ? 'Menyimpan...' : 'Simpan Purchase Order'}
+                onPress={handleCreatePO}
+                variant="success"
+                fullWidth
+                loading={isCreatingPO}
+                disabled={isCreatingPO}
+              />
               <GradientButton title="Batal" onPress={() => setShowCreateModal(false)} variant="outline" fullWidth />
             </View>
 
           </ScrollView>
+          </KeyboardAvoidingView>
         </SafeAreaView>
       </Modal>
 
@@ -1154,13 +1332,24 @@ export const PurchaseScreen: React.FC = () => {
       <Modal visible={showSupplierModal} animationType="slide" onRequestClose={() => setShowSupplierModal(false)}>
         <SafeAreaView style={styles.modalContainer}>
           <View style={styles.modalHeader}>
-            <TouchableOpacity onPress={() => setShowSupplierModal(false)} style={styles.backBtn}>
+            <TouchableOpacity
+              onPress={() => setShowSupplierModal(false)}
+              style={styles.backBtn}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessible
+              accessibilityRole="button"
+              accessibilityLabel="Kembali"
+            >
               <Ionicons name="arrow-back" size={24} color={Colors.textPrimary} />
             </TouchableOpacity>
-            <Text style={styles.modalHeaderTitle}>Kelola Supplier</Text>
+            <Text style={styles.modalHeaderTitle} numberOfLines={1}>Kelola Supplier</Text>
             <View style={{ width: 24 }} />
           </View>
 
+          <KeyboardAvoidingView
+            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+            style={{ flex: 1 }}
+          >
           <ScrollView keyboardShouldPersistTaps="handled" style={styles.modalScroll} contentContainerStyle={styles.modalContent}>
             {/* Daftar supplier — ketuk untuk memilih di form PO */}
             <Text style={styles.modalSectionTitle}>Pilih Supplier</Text>
@@ -1178,13 +1367,16 @@ export const PurchaseScreen: React.FC = () => {
                           setSelectedSupplierId(supp.id);
                           setShowSupplierModal(false);
                         }}
+                        accessible
+                        accessibilityRole="button"
+                        accessibilityLabel={`Pilih supplier ${supp.name}`}
                       >
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: Spacing.sm }}>
                           <View style={{ flex: 1 }}>
-                            <Text style={[styles.itemName, selectedSupplierId === supp.id && { color: Colors.primaryStart }]}>
+                            <Text style={[styles.itemName, selectedSupplierId === supp.id && { color: Colors.primaryStart }]} numberOfLines={1}>
                               {supp.name}
                             </Text>
-                            <Text style={styles.itemCode}>
+                            <Text style={styles.itemCode} numberOfLines={1}>
                               {supp.code}{supp.phone ? ` • ${supp.phone}` : ''}
                             </Text>
                           </View>
@@ -1194,10 +1386,24 @@ export const PurchaseScreen: React.FC = () => {
                         </View>
                       </TouchableOpacity>
                       <View style={{ flexDirection: 'row', alignItems: 'center', marginLeft: Spacing.sm }}>
-                        <TouchableOpacity onPress={() => handleEditSupplier(supp)} style={styles.suppIconBtn}>
+                        <TouchableOpacity
+                          onPress={() => handleEditSupplier(supp)}
+                          style={styles.suppIconBtn}
+                          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                          accessible
+                          accessibilityRole="button"
+                          accessibilityLabel={`Ubah supplier ${supp.name}`}
+                        >
                           <Ionicons name="create-outline" size={20} color={Colors.primaryStart} />
                         </TouchableOpacity>
-                        <TouchableOpacity onPress={() => handleDeleteSupplier(supp.id)} style={styles.suppIconBtn}>
+                        <TouchableOpacity
+                          onPress={() => handleDeleteSupplier(supp.id)}
+                          style={styles.suppIconBtn}
+                          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                          accessible
+                          accessibilityRole="button"
+                          accessibilityLabel={`Hapus supplier ${supp.name}`}
+                        >
                           <Ionicons name="trash-outline" size={20} color={Colors.error} />
                         </TouchableOpacity>
                       </View>
@@ -1218,6 +1424,9 @@ export const PurchaseScreen: React.FC = () => {
                   onChangeText={setSuppName}
                   placeholder="Contoh: CV. Maju Bersama"
                   placeholderTextColor={Colors.textTertiary}
+                  returnKeyType="next"
+                  accessible
+                  accessibilityLabel="Nama supplier"
                 />
               </View>
 
@@ -1230,6 +1439,9 @@ export const PurchaseScreen: React.FC = () => {
                   placeholder="Kosongkan = dibuat otomatis (SUP-xxx)"
                   placeholderTextColor={Colors.textTertiary}
                   autoCapitalize="characters"
+                  returnKeyType="next"
+                  accessible
+                  accessibilityLabel="Kode supplier, opsional"
                 />
               </View>
 
@@ -1242,6 +1454,9 @@ export const PurchaseScreen: React.FC = () => {
                   placeholder="Contoh: 081234567890"
                   placeholderTextColor={Colors.textTertiary}
                   keyboardType="phone-pad"
+                  returnKeyType="next"
+                  accessible
+                  accessibilityLabel="Nomor telepon supplier"
                 />
               </View>
 
@@ -1254,6 +1469,9 @@ export const PurchaseScreen: React.FC = () => {
                   placeholder="Contoh: Jl. Contoh No. 123"
                   placeholderTextColor={Colors.textTertiary}
                   multiline
+                  returnKeyType="done"
+                  accessible
+                  accessibilityLabel="Alamat supplier"
                 />
               </View>
 
@@ -1293,6 +1511,7 @@ export const PurchaseScreen: React.FC = () => {
             {/* Ruang bawah supaya tombol tidak terpotong */}
             <View style={{ height: Spacing['3xl'] }} />
           </ScrollView>
+          </KeyboardAvoidingView>
         </SafeAreaView>
       </Modal>
     </SafeAreaView>
@@ -1456,6 +1675,16 @@ const styles = StyleSheet.create({
     color: Colors.textTertiary,
     fontSize: FontSize.sm,
   },
+  emptyTitle: {
+    fontSize: FontSize.lg,
+    fontWeight: FontWeight.bold,
+    color: Colors.textPrimary,
+  },
+  emptyDesc: {
+    fontSize: FontSize.sm,
+    color: Colors.textSecondary,
+    textAlign: 'center',
+  },
   modalContainer: {
     flex: 1,
     backgroundColor: Colors.background,
@@ -1492,6 +1721,7 @@ const styles = StyleSheet.create({
     fontSize: FontSize.md,
     color: Colors.textPrimary,
     fontWeight: FontWeight.semibold,
+    flexShrink: 1,
   },
   detailsSubVal: {
     fontSize: FontSize.xs,
@@ -1541,6 +1771,7 @@ const styles = StyleSheet.create({
     fontSize: FontSize.sm,
     fontWeight: FontWeight.bold,
     color: Colors.textPrimary,
+    flexShrink: 1,
   },
   // Create PO styles
   createCard: {
@@ -1571,6 +1802,16 @@ const styles = StyleSheet.create({
     paddingHorizontal: Spacing.md,
     fontSize: FontSize.sm,
     color: Colors.textPrimary,
+  },
+  // Field yang gagal validasi: garis tepi merah.
+  inputError: {
+    borderColor: Colors.error,
+  },
+  // Pesan validasi inline di bawah field (bukan Alert).
+  fieldError: {
+    fontSize: FontSize.xs,
+    color: Colors.error,
+    marginTop: 4,
   },
   pickerContainer: {
     height: 40,
