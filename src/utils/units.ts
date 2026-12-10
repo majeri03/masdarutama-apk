@@ -1,11 +1,13 @@
 /**
  * Satuan diskrit vs kontinu — APK-LOW-07 (audit 7 Des 2026).
  *
- * Barang satuan diskrit (sak, pcs, ...) tidak masuk akal dalam pecahan
- * (1,5 sak). Satuan kontinu (kg, liter, meter, ...) BOLEH pecahan.
- * Daftar ini sengaja sempit: satuan yang tidak dikenal / tidak ada
- * namanya dianggap AMBIGU dan DIBIARKAN lolos (fail-open) supaya tidak
- * ada barang sah yang tiba-tiba ditolak — server tetap penegak akhir.
+ * KOREKSI ronde 3: server menolak SEMUA qty pecahan (zod int), jadi
+ * "kg/liter boleh pecahan" di sini SUDAH TIDAK BERLAKU untuk pengiriman
+ * ke server — pemanggil (POS, opname, PO) sekarang menolak semua qty
+ * pecahan dengan pesan jelas, bukan mengandalkan fail-open di sini.
+ * Fungsi di bawah tetap benar untuk kontraktnya sendiri (mendeteksi
+ * pecahan pada satuan diskrit) dan dipakai test; jangan dipakai lagi
+ * sebagai satu-satunya penjaga qty.
  */
 
 /** Nama satuan yang jelas-jelas diskrit (perbandingan case-insensitive). */

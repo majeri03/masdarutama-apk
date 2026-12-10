@@ -1,8 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import { View, Text, StyleSheet, FlatList, TouchableOpacity, ScrollView, Alert, RefreshControl } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { useNavigation } from '@react-navigation/native';
+import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { useNotificationCenterStore } from '../stores/notificationCenter.store';
 import { humanizeNotificationBody, normalizeNotificationData } from '../utils/notificationText';
 import { formatDateTime } from '../utils/formatters';
@@ -117,16 +117,33 @@ export const NotificationCenterScreen: React.FC = () => {
 
   useEffect(() => {
     cleanupOldNotifications();
-    // UI-129: fetchRemoteNotifications melempar kalau gagal (store) —
-    // tangkap di sini supaya tampil banner, bukan daftar kosong.
-    fetchRemoteNotifications().catch(() => setRemoteError(true));
+    // UI-129: fetchRemoteNotifications mengembalikan false kalau gagal
+    // (store) — tampilkan banner, bukan daftar kosong.
+    // Ronde 3 (D-08): dulu .catch() di sini MATI — fungsi store tidak
+    // pernah melempar, jadi banner error tidak pernah tampil.
+    fetchRemoteNotifications().then((ok) => {
+      if (!ok) setRemoteError(true);
+    });
   }, []);
+
+  // Ronde 3 (S-N14): ambil ulang tiap kali layar dibuka kembali — dulu
+  // hanya saat mount, jadi notifikasi yang masuk saat layar lain aktif
+  // tidak tampil sampai app di-restart.
+  useFocusEffect(
+    useCallback(() => {
+      fetchRemoteNotifications().then((ok) => {
+        if (!ok) setRemoteError(true);
+      });
+    }, []),
+  );
 
   const onRefresh = () => {
     setRefreshing(true);
     setRemoteError(false);
     fetchRemoteNotifications()
-      .catch(() => setRemoteError(true))
+      .then((ok) => {
+        if (!ok) setRemoteError(true);
+      })
       .finally(() => setRefreshing(false));
   };
 
@@ -175,15 +192,47 @@ export const NotificationCenterScreen: React.FC = () => {
     ]);
   };
 
+  // Ronde 3 (D-17): "Bersihkan Terbaca" menghapus permanen di server —
+  // tanya dulu; sebelumnya satu ketukan langsung menghapus semua.
   const handleClearRead = async () => {
-    try {
-      await clearReadNotifications();
-    } catch {
-      Alert.alert(
-        'Gagal Membersihkan',
-        'Notifikasi terbaca tidak berhasil dihapus dari server (mis. tidak ada internet). Daftar dikembalikan seperti semula — coba lagi nanti.',
-      );
-    }
+    const readCount = notifications.filter((n) => n.isRead).length;
+    if (readCount === 0) return;
+    Alert.alert(
+      'Bersihkan Terbaca?',
+      `${readCount} notifikasi yang sudah dibaca akan dihapus permanen.`,
+      [
+        { text: 'Batal', style: 'cancel' },
+        {
+          text: 'Hapus',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await clearReadNotifications();
+            } catch {
+              Alert.alert(
+                'Gagal Membersihkan',
+                'Notifikasi terbaca tidak berhasil dihapus dari server (mis. tidak ada internet). Daftar dikembalikan seperti semula — coba lagi nanti.',
+              );
+            }
+          },
+        },
+      ],
+    );
+  };
+
+  // Ronde 3 (S-N16): "Baca Semua" tanpa konfirmasi berisiko menandai
+  // notifikasi penting sebagai dibaca tanpa sengaja — tanya dulu.
+  const handleMarkAllAsRead = () => {
+    const unreadCount = notifications.filter((n) => !n.isRead).length;
+    if (unreadCount === 0) return;
+    Alert.alert(
+      'Tandai Semua Dibaca?',
+      `${unreadCount} notifikasi belum dibaca akan ditandai sudah dibaca.`,
+      [
+        { text: 'Batal', style: 'cancel' },
+        { text: 'Ya, Tandai', onPress: () => markAllAsRead() },
+      ],
+    );
   };
 
   // UI-130 (kat. E/D): tanggal memakai formatDateTime (guard tanggal
@@ -373,7 +422,7 @@ export const NotificationCenterScreen: React.FC = () => {
 
       <View style={styles.actionsRow}>
         <TouchableOpacity
-          onPress={markAllAsRead}
+          onPress={handleMarkAllAsRead}
           style={styles.actionBtn}
           accessibilityRole="button"
           accessibilityLabel="Tandai semua notifikasi sudah dibaca"

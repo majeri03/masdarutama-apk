@@ -48,6 +48,7 @@ import { salesService } from '../services/sales.service';
 import type { Salesman, SalesmanDetail, SalesmanDetailSaleRow } from '../types';
 import { useAuthStore } from '../stores/auth.store';
 import { AppToast } from '../utils/toast';
+import { parseQuantity } from '../utils/moneyInput';
 
 // Aksen visual WS-8 — merah gelap, sama dengan halaman web.
 const ACCENT = '#7F1D1D';
@@ -164,8 +165,14 @@ export const SalesmenScreen: React.FC = () => {
   }, [canRead]);
 
   const handleSaveFeeSetting = async () => {
-    const percent = parseInt(feePercentDraft, 10);
-    if (!Number.isInteger(percent) || percent < 0 || percent > 100) {
+    // Ronde 3 (M-12): guard di fungsi, bukan hanya prop disabled —
+    // dua ketukan cepat sebelum re-render tidak boleh menjalankan
+    // handler 2x (bisa bikin data master ganda).
+    if (feeSaving) return;
+    // Ronde 3 (F-13): parseInt memotong diam-diam — "10.9" jadi 10 dan
+    // "10abc" jadi 10. Tolak pecahan/teks campuran dengan pesan jelas.
+    const percent = parseQuantity(feePercentDraft);
+    if (percent === null || !Number.isInteger(percent) || percent < 0 || percent > 100) {
       AppToast.error('Gagal', 'Persen fee harus bilangan bulat 0–100');
       return;
     }
@@ -269,8 +276,9 @@ export const SalesmenScreen: React.FC = () => {
       }
       return;
     }
-    const percent = parseInt(raw, 10);
-    if (!Number.isInteger(percent) || percent < 0 || percent > 100) {
+    // Ronde 3 (F-13): parseInt memotong diam-diam — "10.9" jadi 10.
+    const percent = parseQuantity(raw);
+    if (percent === null || !Number.isInteger(percent) || percent < 0 || percent > 100) {
       setRowMessage('Persen fee harus bilangan bulat 0–100.');
       return;
     }
@@ -306,6 +314,10 @@ export const SalesmenScreen: React.FC = () => {
   };
 
   const handleSave = async () => {
+    // Ronde 3 (M-12): guard di fungsi, bukan hanya prop disabled —
+    // dua ketukan cepat sebelum re-render tidak boleh menjalankan
+    // handler 2x (bisa bikin data master ganda).
+    if (saving) return;
     if (!formData.name?.trim()) {
       AppToast.error('Error', 'Nama salesman wajib diisi');
       return;

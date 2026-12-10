@@ -6,6 +6,7 @@ import axios, { AxiosError, InternalAxiosRequestConfig } from 'axios';
 import * as SecureStore from 'expo-secure-store';
 import { API_BASE_URL, SECURE_STORE_KEYS } from '../constants/api';
 import { navigationRef } from '../utils/navigation';
+import { AppToast } from '../utils/toast';
 import type { ApiResponse } from '../types';
 
 // Penjaga re-entry: penanganan 401 memanggil logout(), dan logout() sendiri
@@ -114,12 +115,11 @@ api.interceptors.response.use(
       isHandling401 = true;
       console.warn('[API] 401 Unauthorized — clearing session and going to Login.');
       try {
-        await SecureStore.deleteItemAsync(SECURE_STORE_KEYS.AUTH_COOKIE);
-        await SecureStore.deleteItemAsync(SECURE_STORE_KEYS.USER_DATA);
-      } catch (e) {
-        console.warn('[API] Failed to clear stored session:', e);
-      }
-      try {
+        // Ronde 3 (LOG-A): logout() DULU selagi cookie masih ada —
+        // logout() memanggil unregister push token yang BUTUH cookie
+        // untuk DELETE /api/notifications/register-token. Sebelumnya
+        // cookie dihapus dulu, jadi unregister selalu gagal diam-diam
+        // dan token push pemilik lama tetap terdaftar di server.
         // Dynamic import supaya tidak ada circular import statis
         // (auth.store mengimpor api ini).
         const { useAuthStore } = await import('../stores/auth.store');
@@ -129,6 +129,17 @@ api.interceptors.response.use(
       } finally {
         isHandling401 = false;
       }
+      // Backstop: hapus sisa cookie sesudah logout (bila logout tidak
+      // sempat menghapusnya).
+      try {
+        await SecureStore.deleteItemAsync(SECURE_STORE_KEYS.AUTH_COOKIE);
+        await SecureStore.deleteItemAsync(SECURE_STORE_KEYS.USER_DATA);
+      } catch (e) {
+        console.warn('[API] Failed to clear stored session:', e);
+      }
+      // Ronde 3 (S-A02): beri tahu kenapa tiba-tiba di layar Login —
+      // sebelumnya aksi hilang tanpa penjelasan.
+      AppToast.info('Sesi Berakhir', 'Sesi login berakhir, silakan login kembali.');
       try {
         if (navigationRef.isReady() && navigationRef.getCurrentRoute()?.name !== 'Login') {
           navigationRef.reset({ index: 0, routes: [{ name: 'Login' }] });
@@ -136,6 +147,12 @@ api.interceptors.response.use(
       } catch (e) {
         console.warn('[API] Failed to navigate to Login on 401:', e);
       }
+    }
+
+    // Ronde 3 (S-A03): 403 ditangani global — sebelumnya hanya
+    // EditTransactionScreen yang menanganinya; layar lain diam.
+    if (error.response?.status === 403) {
+      AppToast.info('Akses Ditolak', 'Akun ini tidak punya akses untuk aksi tersebut. Hubungi admin bila seharusnya bisa.');
     }
 
     // Handle HTML/String error response (Gagal JSON fix)

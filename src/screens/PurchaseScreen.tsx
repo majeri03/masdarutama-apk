@@ -29,7 +29,9 @@ import { useAuthStore } from '../stores/auth.store';
 import { useDebouncedValue } from '../utils/debounce';
 import { toLocalDateString } from '../utils/dates';
 import { AppToast } from '../utils/toast';
-import { isFractionalForDiscreteUnit } from '../utils/units';
+import { getOrCreateIntent, clearIntent, stableFingerprint } from '../utils/intentKey';
+import { parseQuantity, parseRupiah } from '../utils/moneyInput';
+import { mergeUniqueById } from '../utils/list';
 import type { Supplier, Product } from '../types';
 
 interface PurchaseItem {
@@ -183,7 +185,7 @@ export const PurchaseScreen: React.FC = () => {
         if (resetList || pageNum === 1) {
           setPurchases(list);
         } else {
-          setPurchases((prev) => [...prev, ...list]);
+          setPurchases((prev) => mergeUniqueById(prev, list));
         }
         if (res.pagination) {
           setTotalPages(res.pagination.totalPages || 1);
@@ -248,13 +250,15 @@ export const PurchaseScreen: React.FC = () => {
   }, [showCreateModal]);
 
   // Calculations for creating PO
+  // Ronde 3 (F-01/M-02 kelas): parse sebagai Rupiah id-ID — "100.000"
+  // = Rp 100.000 (bukan Rp 100); ketikan bukan angka dihitung 0, bukan NaN.
   const subtotal = poItems.reduce((sum, item) => sum + item.subtotal, 0);
-  const discountAmount = Number(globalDiscount || 0);
+  const discountAmount = parseRupiah(globalDiscount) ?? 0;
   const afterDiscount = Math.max(0, subtotal - discountAmount);
-  const taxPercent = Number(globalTaxPercent || 0);
+  const taxPercent = parseQuantity(globalTaxPercent) ?? 0;
   const taxAmount = Math.round((afterDiscount * taxPercent) / 100);
   const grandTotal = afterDiscount + taxAmount;
-  const remainingDebt = Math.max(0, grandTotal - Number(paidAmount || 0));
+  const remainingDebt = Math.max(0, grandTotal - (parseRupiah(paidAmount) ?? 0));
 
   const addItemToPO = () => {
     if (!selectedProductId) {
@@ -265,14 +269,26 @@ export const PurchaseScreen: React.FC = () => {
       AppToast.error('Peringatan', 'Silakan pilih satuan produk.');
       return;
     }
-    if (!quantity || Number(quantity) <= 0) {
+    if (!quantity || quantity.trim() === '') {
       AppToast.error('Peringatan', 'Kuantitas harus lebih dari 0.');
+      return;
+    }
+    // Ronde 3 (M-14): "abc" lolos validasi lama (Number('abc') = NaN,
+    // dan NaN <= 0 = false) lalu tersimpan sebagai item NaN. Parse
+    // id-ID ("100.000" = 100000); qty pecahan ("1,5") ditolak di bawah.
+    const qtyVal = parseQuantity(quantity);
+    if (qtyVal === null || qtyVal <= 0) {
+      AppToast.error('Peringatan', 'Kuantitas harus angka lebih dari 0.');
+      return;
+    }
+    if (!Number.isInteger(qtyVal)) {
+      AppToast.error('Peringatan', 'Kuantitas harus bilangan bulat (mis. 1, bukan 1,5).');
       return;
     }
     // Harga beli wajib lebih dari 0 — pesan inline dekat field, bukan
     // Alert, supaya form tetap terlihat dan bisa langsung diperbaiki.
-    const priceNum = Number(purchasePrice);
-    if (!purchasePrice || purchasePrice.trim() === '' || isNaN(priceNum) || priceNum <= 0) {
+    const priceNum = parseRupiah(purchasePrice);
+    if (!purchasePrice || purchasePrice.trim() === '' || priceNum === null || priceNum <= 0) {
       setPriceError('Harga beli harus lebih dari 0 (Rp).');
       return;
     }
@@ -287,16 +303,9 @@ export const PurchaseScreen: React.FC = () => {
       return;
     }
 
-    const qtyVal = Number(quantity);
-    const priceVal = Number(purchasePrice);
-    // APK-LOW-07: tolak pecahan untuk satuan diskrit (sak, pcs, ...).
-    // Satuan kontinu / tidak dikenal tetap lolos (fail-open).
-    if (isFractionalForDiscreteUnit(qtyVal, unit.unit?.name)) {
-      AppToast.error('Peringatan', `Kuantitas untuk satuan ${unit.unit?.name} harus bilangan bulat (mis. 1, bukan 1,5).`);
-      return;
-    }
+    const priceVal = priceNum;
     // QA fix M-40 (lanjutan): diskon baris tidak boleh melebihi nilai baris.
-    const discVal = Math.max(0, Math.min(Number(itemDiscount || 0), qtyVal * priceVal));
+    const discVal = Math.max(0, Math.min(parseRupiah(itemDiscount) ?? 0, qtyVal * priceVal));
     const itemSubtotal = qtyVal * priceVal - discVal;
 
     const existingIndex = poItems.findIndex(
@@ -358,15 +367,23 @@ export const PurchaseScreen: React.FC = () => {
       AppToast.error('Peringatan', 'Masukkan minimal 1 produk barang pesanan.');
       return;
     }
+    // Ronde 3 (F-20): PO tidak boleh bertanggal masa depan.
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const poDate = purchaseDate || new Date();
+    if (poDate > today) {
+      AppToast.error('Peringatan', 'Tanggal PO tidak boleh di masa depan.');
+      return;
+    }
 
     setIsCreatingPO(true);
     try {
-      const payload = {
+      const payloadCore = {
         supplierId: selectedSupplierId,
         purchaseDate: purchaseDate ? toLocalDateString(purchaseDate) : toLocalDateString(new Date()),
         discount: discountAmount,
         tax: taxAmount,
-        paidAmount: Number(paidAmount || 0),
+        paidAmount: parseRupiah(paidAmount) ?? 0,
         paymentMethod: paymentMethod || undefined,
         notes: notes || undefined,
         items: poItems.map((item) => ({
@@ -378,9 +395,15 @@ export const PurchaseScreen: React.FC = () => {
           subtotal: item.subtotal,
         })),
       };
+      // Ronde 3 (M-08): kunci niat dipersist + fingerprint isi; server
+      // web MENEGAKKAN dedupe /api/purchases (bot-idempotency), jadi
+      // retry sesudah timeout me-replay, bukan membuat PO kedua.
+      const intent = await getOrCreateIntent('purchase', stableFingerprint(payloadCore));
+      const payload = { ...payloadCore, idempotencyKey: intent.key };
 
       const res = await purchaseService.createPurchase(payload);
       if (res.success) {
+        await clearIntent('purchase');
         AppToast.success('Sukses', res.message || 'Purchase Order berhasil dibuat!');
         setShowCreateModal(false);
         // Reset form PO lengkap — semua field kembali kosong/default,
@@ -487,6 +510,10 @@ export const PurchaseScreen: React.FC = () => {
   };
 
   const handleSaveSupplier = async () => {
+    // Ronde 3 (M-12): guard di fungsi, bukan hanya prop disabled —
+    // dua ketukan cepat sebelum re-render tidak boleh menjalankan
+    // handler 2x (bisa bikin data master ganda).
+    if (savingSupplier) return;
     // WS-1 (paket ke-5): validasi disamakan dengan backend — skema server
     // (supplierServerSchema) mewajibkan nama + telepon; kode dibuat otomatis
     // server (SUP-xxx) bila dikosongkan. Validasi lama (nama + kode) salah
@@ -1001,6 +1028,8 @@ export const PurchaseScreen: React.FC = () => {
                   placeholder="Pilih Tanggal PO"
                   iconSize={20}
                   style={{height: 48, paddingHorizontal: 12}}
+                  // Ronde 3 (F-20): PO tidak boleh bertanggal masa depan.
+                  maxDate={new Date()}
                 />
               </View>
 

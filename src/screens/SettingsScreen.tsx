@@ -23,6 +23,11 @@ import { API_ENDPOINTS } from '../constants/api';
 import { AppToast } from '../utils/toast';
 import type { StoreSetting } from '../types';
 import { CURRENT_VERSION, CURRENT_VERSION_CODE } from '../services/update.service';
+import {
+  isFloatingShortcutHidden,
+  setFloatingShortcutHidden,
+  subscribeFloatingShortcutVisibility,
+} from '../utils/floatingShortcut';
 
 export const SettingsScreen: React.FC = () => {
   const navigation = useNavigation<any>();
@@ -37,6 +42,23 @@ export const SettingsScreen: React.FC = () => {
   const [loadError, setLoadError] = useState(false);
   // UI-125 (kat. E): avatar dari URL bisa rusak (404) — tampil kotak kosong.
   const [avatarBroken, setAvatarBroken] = useState(false);
+  // Ronde 3 (UI-149): saklar tombol pintas mengambang (FAB).
+  const [fabVisible, setFabVisible] = useState(true);
+
+  useEffect(() => {
+    let alive = true;
+    const sync = () => {
+      isFloatingShortcutHidden().then((v) => {
+        if (alive) setFabVisible(!v);
+      });
+    };
+    sync();
+    const unsub = subscribeFloatingShortcutVisibility(sync);
+    return () => {
+      alive = false;
+      unsub();
+    };
+  }, []);
 
   // Fetch store settings
   const fetchSettings = useCallback(async (): Promise<boolean> => {
@@ -158,6 +180,16 @@ export const SettingsScreen: React.FC = () => {
             </TouchableOpacity>
           </View>
         )}
+        {/* Ronde 3 (S-E02): refresh gagal SEMENTARA info toko lama masih
+            tampil — beri tahu supaya info lama tidak dibaca sebagai baru. */}
+        {loadError && storeSettings ? (
+          <View style={styles.loadErrorBanner} accessibilityRole="alert">
+            <Ionicons name="alert-circle-outline" size={18} color={Colors.error} />
+            <Text style={styles.loadErrorText} numberOfLines={2}>
+              Info toko di bawah mungkin tidak terbaru — gagal memuat ulang. Tarik ke bawah untuk mencoba lagi.
+            </Text>
+          </View>
+        ) : null}
 
         {/* STORE INFO BANNER — WS-7: tanpa tinted, kaca putih bersih sama
             seperti kartu lain di Settings. Varian tinted (merah 0.08 di atas
@@ -531,6 +563,31 @@ export const SettingsScreen: React.FC = () => {
               </View>
               <Ionicons name="chevron-forward" size={20} color={Colors.textTertiary} />
             </TouchableOpacity>
+
+            <View style={styles.divider} />
+
+            {/* Ronde 3 (UI-149): FAB bisa menutupi tombol — matikan dari
+                sini bila mengganggu; nyalakan lagi kapan saja. */}
+            <View style={styles.settingItem}>
+              <View style={styles.settingItemLeft}>
+                <View style={[styles.iconBox, { backgroundColor: Colors.primary + '18' }]}>
+                  <Ionicons name="apps-outline" size={20} color={Colors.primary} />
+                </View>
+                <View style={styles.settingText}>
+                  <Text style={styles.settingLabel}>Tombol Pintas Mengambang</Text>
+                  <Text style={styles.settingDesc} numberOfLines={2}>Tombol bulat pintas di semua layar — matikan bila menutupi tombol</Text>
+                </View>
+              </View>
+              <Switch
+                value={fabVisible}
+                onValueChange={(v) => {
+                  setFabVisible(v);
+                  setFloatingShortcutHidden(!v);
+                }}
+                accessibilityRole="switch"
+                accessibilityLabel="Tombol pintas mengambang"
+              />
+            </View>
 
             <View style={styles.divider} />
 

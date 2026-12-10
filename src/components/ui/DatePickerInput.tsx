@@ -11,6 +11,10 @@ interface DatePickerInputProps {
   style?: StyleProp<ViewStyle>;
   iconSize?: number;
   compact?: boolean;
+  // Ronde 3 (F-20): batas tanggal — mis. PO tidak boleh bertanggal
+  // masa depan. Diteruskan ke minimumDate/maximumDate pemilih tanggal.
+  minDate?: Date;
+  maxDate?: Date;
 }
 
 export const DatePickerInput: React.FC<DatePickerInputProps> = ({
@@ -20,6 +24,8 @@ export const DatePickerInput: React.FC<DatePickerInputProps> = ({
   style,
   iconSize = 16,
   compact = false,
+  minDate,
+  maxDate,
 }) => {
   const [show, setShow] = useState(false);
 
@@ -51,6 +57,10 @@ export const DatePickerInput: React.FC<DatePickerInputProps> = ({
         style={styles.touchable} 
         onPress={() => setShow(true)}
         activeOpacity={0.7}
+        // Ronde 3 (UI-148): varian compact tetap 32dp visual (baris filter
+        // rapat) tapi target sentuh efektif 48dp via hitSlop — pola yang
+        // sama dipakai UI-015 untuk tombol hapus tanggal.
+        hitSlop={compact ? { top: 8, bottom: 8, left: 4, right: 4 } : undefined}
         accessible
         accessibilityRole="button"
         accessibilityLabel={value ? `Tanggal dipilih: ${formattedDate}` : placeholder}
@@ -82,6 +92,8 @@ export const DatePickerInput: React.FC<DatePickerInputProps> = ({
           mode="date"
           display="default"
           onChange={onChangeDate}
+          minimumDate={minDate}
+          maximumDate={maxDate}
         />
       )}
     </View>
@@ -99,7 +111,9 @@ const styles = StyleSheet.create({
   normalContainer: {
     borderRadius: 8,
     paddingHorizontal: 10,
-    height: 42,
+    // Ronde 3 (UI-148): dulu 42dp — di bawah target sentuh minimal 48dp
+    // (input lain di aplikasi sudah 48dp).
+    height: 48,
   },
   compactContainer: {
     borderRadius: 6,

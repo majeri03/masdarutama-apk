@@ -28,7 +28,10 @@ export const reportService = {
         const { summary } = response.data.data;
         const mappedData: FinancialReport = {
           totalRevenue: summary?.totalRevenue || 0,
-          totalProfit: summary?.netProfit || summary?.grossProfit || 0,
+          // Ronde 3 (D-51): netProfit 0 yang sah (laba bersih memang 0)
+          // JANGAN jatuh ke grossProfit — `||` menganggap 0 falsy.
+          // `??` hanya jatuh bila netProfit benar-benar tidak ada.
+          totalProfit: summary?.netProfit ?? summary?.grossProfit ?? 0,
           totalTransactions: summary?.transactionCount || 0,
           totalCustomerDebt: summary?.totalCustomerDebt || 0,
           averageTransaction: summary?.totalRevenue && summary?.transactionCount

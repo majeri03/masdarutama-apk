@@ -18,7 +18,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { Colors, FontSize, FontWeight, BorderRadius, Spacing } from '../constants/theme';
-import { GlassCard, GradientButton } from '../components/ui';
+import { GlassCard, GradientButton, FieldError } from '../components/ui';
 import { masterService } from '../services/master.service';
 import { salesService } from '../services/sales.service';
 import type { Customer, CustomerType, Sale } from '../types';
@@ -50,6 +50,10 @@ export const CustomersScreen: React.FC = () => {
 
   const [showForm, setShowForm] = useState(false);
   const [formData, setFormData] = useState<Partial<Customer>>({ type: 'UMUM' });
+  // Ronde 3 (UI-150): error inline di bawah field (pola UI-143) — dulu
+  // hanya toast, pengguna tidak tahu field mana yang salah.
+  const [nameError, setNameError] = useState('');
+  const [phoneError, setPhoneError] = useState('');
   const [saving, setSaving] = useState(false);
   // UI-007 (kat. D): gagal muat jangan tampil daftar kosong palsu —
   // tampilkan pesan gagal + tombol "Coba Lagi".
@@ -122,26 +126,47 @@ export const CustomersScreen: React.FC = () => {
   const openAddForm = () => {
     const hasUmum = customers.some(c => c.type === 'UMUM');
     setFormData({ type: hasUmum ? 'REGULER' : 'UMUM', name: '', phone: '', address: '' });
+    setNameError('');
+    setPhoneError('');
     setShowForm(true);
   };
 
   const openEditForm = (customer: Customer) => {
     setFormData({ ...customer });
+    setNameError('');
+    setPhoneError('');
     setShowDetail(false);
     setShowForm(true);
   };
 
   const handleSave = async () => {
-    if (!formData.name) {
-      AppToast.error('Error', 'Nama pelanggan wajib diisi');
+    // Ronde 3 (M-12): guard di fungsi, bukan hanya prop disabled —
+    // dua ketukan cepat sebelum re-render tidak boleh menjalankan
+    // handler 2x (bisa bikin data master ganda).
+    if (saving) return;
+    // Ronde 3 (F-06): nama hanya spasi lolos sebelumnya ("   " truthy);
+    // trim dulu. Nomor HP bila diisi harus mirip nomor HP (9–15 digit).
+    const name = (formData.name || '').trim();
+    if (!name) {
+      setNameError('Nama pelanggan wajib diisi');
       return;
     }
+    setNameError('');
+    const phone = (formData.phone || '').trim();
+    if (phone) {
+      const digits = phone.replace(/\D/g, '');
+      if (!/^[+0-9][0-9\s\-()]*$/.test(phone) || digits.length < 9 || digits.length > 15) {
+        setPhoneError('Nomor HP tidak valid (9–15 digit, contoh: 081234567890).');
+        return;
+      }
+    }
+    setPhoneError('');
     setSaving(true);
     try {
       const payload = {
-        name: formData.name || '',
-        phone: formData.phone || '',
-        address: formData.address || '',
+        name,
+        phone,
+        address: (formData.address || '').trim(),
         type: formData.type || 'UMUM',
       };
       
@@ -445,13 +470,14 @@ export const CustomersScreen: React.FC = () => {
             <ScrollView style={{ flex: 1, padding: 16 }} contentContainerStyle={{ flexGrow: 1, paddingBottom: 24 }} keyboardShouldPersistTaps="handled">
               <Text style={styles.inputLabel}>Nama Pelanggan <Text style={{color: Colors.error}}>*</Text></Text>
               <TextInput
-                style={styles.input}
+                style={[styles.input, nameError ? styles.inputError : null]}
                 value={formData.name || ''}
-                onChangeText={(t) => setFormData(p => ({ ...p, name: t }))}
+                onChangeText={(t) => { setFormData(p => ({ ...p, name: t })); if (nameError) setNameError(''); }}
                 placeholder="Masukkan nama"
                 placeholderTextColor={Colors.textTertiary}
                 returnKeyType="next"
               />
+              <FieldError message={nameError} />
 
               <Text style={styles.inputLabel}>Tipe Pelanggan</Text>
               <View style={styles.typeSelectorRow}>
@@ -474,14 +500,15 @@ export const CustomersScreen: React.FC = () => {
 
               <Text style={styles.inputLabel}>No WhatsApp / HP</Text>
               <TextInput
-                style={styles.input}
+                style={[styles.input, phoneError ? styles.inputError : null]}
                 value={formData.phone || ''}
-                onChangeText={(t) => setFormData(p => ({ ...p, phone: t }))}
+                onChangeText={(t) => { setFormData(p => ({ ...p, phone: t })); if (phoneError) setPhoneError(''); }}
                 placeholder="Contoh: 0812345678"
                 placeholderTextColor={Colors.textTertiary}
                 keyboardType="phone-pad"
                 returnKeyType="next"
               />
+              <FieldError message={phoneError} />
 
               <Text style={styles.inputLabel}>Alamat</Text>
               <TextInput
@@ -712,6 +739,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     height: 44,
     color: Colors.textPrimary,
+  },
+  // Ronde 3 (UI-150): border merah pada field yang salah.
+  inputError: {
+    borderColor: Colors.error,
   },
   typeSelectorRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   typeBtn: {

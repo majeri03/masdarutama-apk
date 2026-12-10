@@ -232,6 +232,23 @@ export async function resolveDirectDownloadUrl(url: string): Promise<string> {
 }
 
 /**
+ * Ronde 3 (UI-147/D-44): handle download yang sedang berjalan, supaya
+ * layar bisa membatalkannya. expo-file-system DownloadResumable
+ * menyediakan cancelAsync() — sebelumnya handle-nya tidak pernah
+ * diekspos, jadi download tidak bisa dibatalkan.
+ */
+let activeDownload: FileSystem.DownloadResumable | null = null;
+
+/** Batalkan download APK yang sedang berjalan (bila ada). */
+export function cancelActiveDownload(): boolean {
+  if (!activeDownload) return false;
+  const d = activeDownload;
+  activeDownload = null;
+  void d.cancelAsync().catch(() => {});
+  return true;
+}
+
+/**
  * Download APK dari URL ke storage lokal.
  * Otomatis menangani bypass virus scan Google Drive untuk file besar.
  */
@@ -306,8 +323,10 @@ export async function downloadApk(
         }
       },
     );
+    activeDownload = downloadResumable;
 
     const result = await downloadResumable.downloadAsync();
+    activeDownload = null;
     if (result?.uri) {
       // Validasi integritas: pastikan file terunduh bukan halaman HTML
       const info = await FileSystem.getInfoAsync(result.uri);
@@ -359,6 +378,7 @@ export async function downloadApk(
     }
     return null;
   } catch (e: any) {
+    activeDownload = null;
     console.error('[UpdateService] Download APK gagal:', e?.message);
     return null;
   }

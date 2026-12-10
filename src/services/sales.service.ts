@@ -31,8 +31,9 @@ export interface CheckoutPayload {
   notes?: string;
   // APK-LOG-01: kunci idempotency niat checkout ini (satu kunci per
   // transaksi; dipakai ulang saat retry, dibersihkan pemanggil setelah
-  // sukses). Dikirim sebagai header + body; server web saat ini
-  // mengabaikannya (dedupe server masih Open — lihat fix-log).
+  // sukses). Dikirim sebagai header + body; server web MENEGAKKAN
+  // dedupe ini sejak ronde 2 (P2) untuk /api/sales — kunci dipakai
+  // ulang dengan isi berbeda ditolak 409, isi sama di-replay.
   idempotencyKey?: string;
 }
 

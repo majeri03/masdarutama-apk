@@ -9,6 +9,8 @@ import {
   Switch,
   Alert,
   Image,
+  KeyboardAvoidingView,
+  Platform,
 } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -559,7 +561,14 @@ export const InvoiceLayoutScreen: React.FC = () => {
         </TouchableOpacity>
       </View>
 
-      <ScrollView style={styles.scroll} contentContainerStyle={styles.content}>
+      {/* Ronde 3 (D-63): dulu tanpa KeyboardAvoidingView — keyboard
+          menutupi TextInput bagian bawah (nama bank, footer, dsb.). */}
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        style={{ flex: 1 }}
+        keyboardVerticalOffset={64}
+      >
+      <ScrollView style={styles.scroll} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         
         {/* REAL-TIME LIVE PREVIEW SECTION */}
         <Text style={styles.sectionTitle}>Real-Time Preview Struk</Text>
@@ -973,6 +982,7 @@ export const InvoiceLayoutScreen: React.FC = () => {
         </View>
 
       </ScrollView>
+      </KeyboardAvoidingView>
     </SafeAreaView>
   );
 };

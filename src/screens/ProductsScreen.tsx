@@ -21,6 +21,8 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRoute } from '@react-navigation/native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { AppToast } from '../utils/toast';
+import { parseQuantity } from '../utils/moneyInput';
+import { mergeUniqueById } from '../utils/list';
 
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
@@ -31,6 +33,29 @@ import { useAuthStore } from '../stores/auth.store';
 import { Colors, BorderRadius, Spacing, FontSize, FontWeight, Shadow } from '../constants/theme';
 import { GlassCard, GradientButton } from '../components/ui';
 import type { Product, Category, Unit, SubCategory } from '../types';
+
+/**
+ * Ronde 3 (F-16): gambar produk yang gagal dimuat (URL mati / R2
+ * bermasalah / offline) sebelumnya tampil kotak kosong. Komponen ini
+ * menampilkan ikon pengganti supaya kasir tahu ini gambar rusak, bukan
+ * produk tanpa foto.
+ */
+const ProductImage: React.FC<{
+  uri: string | null;
+  style: any;
+  resizeMode?: 'cover' | 'contain' | 'stretch' | 'center';
+  iconSize?: number;
+}> = ({ uri, style, resizeMode = 'cover', iconSize = 24 }) => {
+  const [failed, setFailed] = useState(false);
+  if (!uri || failed) {
+    return (
+      <View style={[style, { alignItems: 'center', justifyContent: 'center', backgroundColor: Colors.surfaceLight }]}>
+        <Ionicons name="image-outline" size={iconSize} color={Colors.textTertiary} />
+      </View>
+    );
+  }
+  return <Image source={{ uri }} style={style} resizeMode={resizeMode} onError={() => setFailed(true)} />;
+};
 
 export const ProductsScreen: React.FC = () => {
   const { isAdmin } = useAuthStore();
@@ -132,6 +157,9 @@ export const ProductsScreen: React.FC = () => {
 
   // Add Unit Form State (temp)
   const [showAddUnitForm, setShowAddUnitForm] = useState(false);
+  // Ronde 3 (F-02): unit yang sedang diedit — unit TIDAK dihapus dari
+  // daftar selama diedit; batal tidak lagi menghilangkan unit.
+  const [editingUnitId, setEditingUnitId] = useState<string | null>(null);
   const [tempUnitId, setTempUnitId] = useState('');
   const [tempConversion, setTempConversion] = useState('1');
   const [tempBuyPrice, setTempBuyPrice] = useState('0');
@@ -174,7 +202,7 @@ export const ProductsScreen: React.FC = () => {
         if (resetList || pageNum === 1) {
           setProducts(fetchedProducts);
         } else {
-          setProducts((prev) => [...prev, ...fetchedProducts]);
+          setProducts((prev) => mergeUniqueById(prev, fetchedProducts));
         }
         if (res.data.pagination) {
           setTotalPages(res.data.pagination.totalPages || 1);
@@ -428,13 +456,20 @@ export const ProductsScreen: React.FC = () => {
       return;
     }
 
-    // Check duplicate
-    if (formProductUnits.some((pu) => pu.unitId === tempUnitId)) {
+    // Check duplicate (unit yang sedang diedit dikecualikan — dirinya
+    // sendiri bukan duplikat).
+    if (formProductUnits.some((pu) => pu.unitId === tempUnitId && pu.unitId !== editingUnitId)) {
       AppToast.error('Peringatan', 'Satuan ini sudah ditambahkan.');
       return;
     }
 
     let updatedUnits = [...formProductUnits];
+
+    // Ronde 3 (F-02): mode edit — buang versi lama unit ini dulu, lalu
+    // tambah versi baru (posisi bisa pindah ke akhir, isi tetap utuh).
+    if (editingUnitId) {
+      updatedUnits = updatedUnits.filter((u) => u.unitId !== editingUnitId);
+    }
 
     // If this is primary, clear previous primary flags
     if (tempIsPrimary) {
@@ -451,6 +486,7 @@ export const ProductsScreen: React.FC = () => {
 
     setFormProductUnits(updatedUnits);
     setShowAddUnitForm(false);
+    setEditingUnitId(null);
     setTempUnitId('');
     setTempConversion('1');
     setTempBuyPrice('0');
@@ -470,7 +506,10 @@ export const ProductsScreen: React.FC = () => {
       setTempBuyPrice(String(unitToEdit.buyPrice));
       setTempSellPrice(String(unitToEdit.sellPrice));
       setTempIsPrimary(unitToEdit.isPrimary);
-      setFormProductUnits(formProductUnits.filter((u) => u.unitId !== unitId));
+      // Ronde 3 (F-02): unit TIDAK dihapus dari daftar saat dibuka
+      // untuk diedit — sebelumnya Batal di form ini menghapus unit
+      // secara diam-diam. Batal sekarang aman: daftar tidak berubah.
+      setEditingUnitId(unitId);
       setShowAddUnitForm(true);
     }
   };
@@ -550,6 +589,10 @@ export const ProductsScreen: React.FC = () => {
 
   // Create Category helper
   const handleCreateCategory = async () => {
+    // Ronde 3 (M-12): guard di fungsi, bukan hanya prop disabled —
+    // dua ketukan cepat sebelum re-render tidak boleh menjalankan
+    // handler 2x (bisa bikin data master ganda).
+    if (savingCategory) return;
     if (!newCategoryName.trim()) {
       AppToast.error('Peringatan', 'Nama kategori wajib diisi.');
       return;
@@ -585,6 +628,10 @@ export const ProductsScreen: React.FC = () => {
 
   // Create Sub-Category helper
   const handleCreateSubCategory = async () => {
+    // Ronde 3 (M-12): guard di fungsi, bukan hanya prop disabled —
+    // dua ketukan cepat sebelum re-render tidak boleh menjalankan
+    // handler 2x (bisa bikin data master ganda).
+    if (savingSubCategory) return;
     if (!newSubCategoryName.trim()) {
       AppToast.error('Peringatan', 'Nama sub-kategori wajib diisi.');
       return;
@@ -623,6 +670,10 @@ export const ProductsScreen: React.FC = () => {
 
   // Create Unit Master helper
   const handleCreateUnitMaster = async () => {
+    // Ronde 3 (M-12): guard di fungsi, bukan hanya prop disabled —
+    // dua ketukan cepat sebelum re-render tidak boleh menjalankan
+    // handler 2x (bisa bikin data master ganda).
+    if (savingUnit) return;
     if (!newUnitName.trim()) {
       AppToast.error('Peringatan', 'Nama satuan wajib diisi.');
       return;
@@ -657,6 +708,10 @@ export const ProductsScreen: React.FC = () => {
 
   // Form Submit
   const handleFormSubmit = async () => {
+    // Ronde 3 (M-12): guard di fungsi, bukan hanya prop disabled —
+    // dua ketukan cepat sebelum re-render tidak boleh menjalankan
+    // handler 2x (bisa bikin data master ganda).
+    if (savingProduct) return;
     if (!formName.trim()) {
       AppToast.error('Peringatan', 'Nama produk wajib diisi.');
       return;
@@ -681,13 +736,26 @@ export const ProductsScreen: React.FC = () => {
       return;
     }
 
+    // Ronde 3 (F-03): stok minimum harus angka bulat >= 0. Sebelumnya
+    // Number('abc') || 0 = 0 dan -5 lolos diam-diam (disimpan sebagai
+    // -5 / 0 tanpa pesan). Kosong tetap berarti 0.
+    let minStockNum = 0;
+    if (formMinStock.trim() !== '') {
+      const parsed = parseQuantity(formMinStock);
+      if (parsed === null || parsed < 0 || !Number.isInteger(parsed)) {
+        AppToast.error('Peringatan', 'Stok minimum harus angka bulat minimal 0.');
+        return;
+      }
+      minStockNum = parsed;
+    }
+
     const payload = {
       name: formName.trim(),
       barcode: formBarcode.trim() || null,
       categoryId: formCategory,
       subCategoryId: formSubCategory || null,
       description: formDescription.trim() || null,
-      minStock: Number(formMinStock) || 0,
+      minStock: minStockNum,
       isActive: formIsActive,
       units: formProductUnits,
       images: formImageUrl ? [{ imageUrl: formImageUrl, isPrimary: true }] : [],
@@ -824,9 +892,10 @@ export const ProductsScreen: React.FC = () => {
                     <View style={styles.cardHeaderLeft}>
                       <View style={styles.iconBg}>
                         {imageUrl ? (
-                          <Image
-                            source={{ uri: imageUrl }}
+                          <ProductImage
+                            uri={imageUrl}
                             style={{ width: 40, height: 40, borderRadius: BorderRadius.md }}
+                            iconSize={20}
                           />
                         ) : (
                           <Ionicons name="cube-outline" size={24} color="#FFFFFF" />
@@ -935,8 +1004,8 @@ export const ProductsScreen: React.FC = () => {
                     : null;
                   if (!imgUrl) return null;
                   return (
-                    <Image
-                      source={{ uri: imgUrl }}
+                    <ProductImage
+                      uri={imgUrl}
                       style={{
                         width: '100%',
                         height: 200,
@@ -1215,8 +1284,8 @@ export const ProductsScreen: React.FC = () => {
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: Spacing.md, marginTop: 4 }}>
                 {formImageUrl ? (
                   <View style={{ position: 'relative' }}>
-                    <Image
-                      source={{ uri: formImageUrl }}
+                    <ProductImage
+                      uri={formImageUrl}
                       style={{ width: 80, height: 80, borderRadius: BorderRadius.md, backgroundColor: Colors.surfaceLight }}
                     />
                     <TouchableOpacity
@@ -1319,6 +1388,7 @@ export const ProductsScreen: React.FC = () => {
               <TouchableOpacity
                 style={styles.addUnitBtn}
                 onPress={() => {
+                  setEditingUnitId(null);
                   setTempUnitId(units[0]?.id || '');
                   setTempConversion('1');
                   setTempBuyPrice('0');
@@ -1399,7 +1469,7 @@ export const ProductsScreen: React.FC = () => {
       </Modal>
 
       {/* --- ADD UNIT INNER MODAL --- */}
-      <Modal visible={showAddUnitForm} transparent animationType="fade" onRequestClose={() => setShowAddUnitForm(false)}>
+      <Modal visible={showAddUnitForm} transparent animationType="fade" onRequestClose={() => { setShowAddUnitForm(false); setEditingUnitId(null); }}>
         <View style={styles.modalOverlay}>
           <GlassCard padding={24} intensity={70} style={styles.addUnitModalCard}>
             {/* WS-4 (27 Nov 2026): isi dibungkus ScrollView — 5 grup input +
@@ -1498,7 +1568,7 @@ export const ProductsScreen: React.FC = () => {
               />
               <GradientButton
                 title="Batal"
-                onPress={() => setShowAddUnitForm(false)}
+                onPress={() => { setShowAddUnitForm(false); setEditingUnitId(null); }}
                 variant="outline"
                 fullWidth
               />

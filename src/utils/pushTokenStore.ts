@@ -81,3 +81,13 @@ export async function writePushTokenSync(patch: PushTokenSyncState): Promise<voi
     // Metadata diagnostik — gagal tulis tidak boleh menggagalkan sync.
   }
 }
+
+/** Ronde 3 (S-L03): hapus metadata sync token saat logout — metadata
+    pemilik lama tidak boleh tertinggal untuk pengguna berikutnya. */
+export async function clearPushTokenSync(): Promise<void> {
+  try {
+    await AsyncStorage.removeItem(PUSH_TOKEN_SYNC_KEY);
+  } catch {
+    // Metadata diagnostik — gagal hapus tidak boleh menggagalkan logout.
+  }
+}

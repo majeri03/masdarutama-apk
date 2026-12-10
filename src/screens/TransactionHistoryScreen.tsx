@@ -25,8 +25,10 @@ import { DatePickerInput } from '../components/ui/DatePickerInput';
 import { ProofImageUploader } from '../components/ui/ProofImageUploader';
 import { salesService } from '../services/sales.service';
 import { toLocalDateString } from '../utils/dates';
+import { formatCurrency, formatDate, formatNumber, formatShortDate } from '../utils/formatters';
 import type { Sale, PaymentMethod, SaleStatus } from '../types';
 import { printInvoice, shareInvoicePdf } from '../utils/invoicePdf';
+import { mergeUniqueById } from '../utils/list';
 import { useRoute, useFocusEffect, useNavigation } from '@react-navigation/native';
 import { AppToast } from '../utils/toast';
 import { useNotificationCenterStore } from '../stores/notificationCenter.store';
@@ -220,7 +222,7 @@ export const TransactionHistoryScreen: React.FC = () => {
           if (resetList || pageNum === 1) {
             setSales(Array.isArray(newSales) ? newSales : []);
           } else {
-            setSales((prev) => [...prev, ...(Array.isArray(newSales) ? newSales : [])]);
+            setSales((prev) => mergeUniqueById(prev, Array.isArray(newSales) ? newSales : []));
           }
           const pagination = (res as any).pagination || (res.data as any).pagination;
           if (pagination) {
@@ -330,7 +332,7 @@ export const TransactionHistoryScreen: React.FC = () => {
         `  TB MASDAR UTAMA`,
         `━━━━━━━━━━━━━━━━━━━━━━━━━`,
         `Invoice : ${sale.invoiceNumber}`,
-        `Tanggal : ${new Date(sale.createdAt).toLocaleDateString('id-ID', { timeZone: 'Asia/Makassar' })}`,
+        `Tanggal : ${formatDate(sale.createdAt)}`,
         `Kasir   : ${sale.cashier?.name || '-'}`,
         `Pembeli : ${sale.customer?.name || 'Umum'}`,
         `─────────────────────────`,
@@ -339,18 +341,18 @@ export const TransactionHistoryScreen: React.FC = () => {
       if (sale.saleItems) {
         sale.saleItems.forEach((item) => {
           lines.push(`${item.product.name}`);
-          lines.push(`  ${item.quantity} x Rp ${item.unitPrice.toLocaleString('id-ID')} = Rp ${item.subtotal.toLocaleString('id-ID')}`);
+          lines.push(`  ${item.quantity} x ${formatCurrency(item.unitPrice)} = ${formatCurrency(item.subtotal)}`);
         });
       }
 
       lines.push(`─────────────────────────`);
-      lines.push(`Total    : Rp ${sale.totalAmount.toLocaleString('id-ID')}`);
+      lines.push(`Total    : ${formatCurrency(sale.totalAmount)}`);
       if (sale.discount > 0) {
-        lines.push(`Diskon   : Rp ${sale.discount.toLocaleString('id-ID')}`);
+        lines.push(`Diskon   : ${formatCurrency(sale.discount)}`);
       }
-      lines.push(`Grand Total: Rp ${sale.grandTotal.toLocaleString('id-ID')}`);
-      lines.push(`Bayar    : Rp ${sale.paidAmount.toLocaleString('id-ID')}`);
-      lines.push(`Kembalian: Rp ${sale.changeAmount.toLocaleString('id-ID')}`);
+      lines.push(`Grand Total: ${formatCurrency(sale.grandTotal)}`);
+      lines.push(`Bayar    : ${formatCurrency(sale.paidAmount)}`);
+      lines.push(`Kembalian: ${formatCurrency(sale.changeAmount)}`);
       lines.push(`Metode   : ${PAYMENT_LABEL[sale.paymentMethod] || sale.paymentMethod}`);
       lines.push(`Status   : ${STATUS_CONFIG[sale.status]?.label || sale.status}`);
       lines.push(`━━━━━━━━━━━━━━━━━━━━━━━━━`);
@@ -369,7 +371,13 @@ export const TransactionHistoryScreen: React.FC = () => {
     filters.search || filters.status || filters.paymentMethod || filters.dateFrom || filters.dateTo;
 
   const renderSaleCard = ({ item, index }: { item: Sale; index: number }) => {
-    let status = STATUS_CONFIG[item.status] || STATUS_CONFIG.PENDING;
+    // Ronde 3 (M-19): status yang tidak dikenal JANGAN dilabeli
+    // "Menunggu" — tampilkan status aslinya supaya terlihat aneh dan
+    // bisa dilaporkan, bukan disangka menunggu pembayaran.
+    let status = STATUS_CONFIG[item.status] || {
+      ...STATUS_CONFIG.PENDING,
+      label: item.status ? `Status: ${item.status}` : 'Tidak Diketahui',
+    };
     if (item.status === 'COMPLETED' && item.paymentMethod === 'CREDIT' && item.paidAmount < item.grandTotal) {
       status = { ...status, label: 'Piutang', bg: Colors.errorLight, color: Colors.error };
     }
@@ -382,12 +390,10 @@ export const TransactionHistoryScreen: React.FC = () => {
         style={[styles.tableRow, isEven && styles.tableRowEven]}
         accessible
         accessibilityRole="button"
-        accessibilityLabel={`Detail transaksi ${item.invoiceNumber}, ${item.customer?.name || 'Umum'}, total Rp ${item.grandTotal.toLocaleString('id-ID')}, status ${status.label}`}
+        accessibilityLabel={`Detail transaksi ${item.invoiceNumber}, ${item.customer?.name || 'Umum'}, total ${formatCurrency(item.grandTotal)}, status ${status.label}`}
       >
         <Text style={[styles.tableCell, { flex: 1.4 }]} numberOfLines={1}>
-          {new Date(item.createdAt || item.saleDate).toLocaleDateString('id-ID', {
-            day: '2-digit', month: '2-digit', year: '2-digit', timeZone: 'Asia/Makassar',
-          })}
+          {formatShortDate(item.createdAt || item.saleDate)}
         </Text>
         {/* UI-106: nomor invoice dipotong tengah (ellipsizeMode middle)
             supaya ujung tanggal + nomor urut tetap terbaca di 360px. */}
@@ -398,7 +404,7 @@ export const TransactionHistoryScreen: React.FC = () => {
           {item.customer?.name || 'Umum'}
         </Text>
         <Text style={[styles.tableCell, { flex: 2.3, textAlign: 'right' }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
-          {item.grandTotal.toLocaleString('id-ID')}
+          {formatNumber(item.grandTotal)}
         </Text>
         <View style={{ flex: 1.8, alignItems: 'center', justifyContent: 'center' }}>
           <View style={[styles.statusBadgeSm, { backgroundColor: status.bg }]}>
@@ -764,19 +770,15 @@ export const TransactionHistoryScreen: React.FC = () => {
                 </View>
 
                 <Text style={styles.invoiceDateBig}>
-                  {new Date(selectedSale.createdAt || selectedSale.saleDate).toLocaleDateString('id-ID', {
-                    timeZone: 'Asia/Makassar',
-                    weekday: 'long',
-                    day: '2-digit',
-                    month: 'long',
-                    year: 'numeric',
-                    hour: '2-digit',
-                    minute: '2-digit',
-                  })}
+                  {formatDate(selectedSale.createdAt || selectedSale.saleDate)}
                 </Text>
                 <View style={styles.invoiceStatusRow}>
                   {(() => {
-                    let s = STATUS_CONFIG[selectedSale.status] || STATUS_CONFIG.PENDING;
+                    // Ronde 3 (M-19): status tak dikenal tampil apa adanya.
+                    let s = STATUS_CONFIG[selectedSale.status] || {
+                      ...STATUS_CONFIG.PENDING,
+                      label: selectedSale.status ? `Status: ${selectedSale.status}` : 'Tidak Diketahui',
+                    };
                     if (selectedSale.status === 'COMPLETED' && selectedSale.paymentMethod === 'CREDIT' && selectedSale.paidAmount < selectedSale.grandTotal) {
                       s = { ...s, label: 'Piutang', bg: Colors.errorLight, color: Colors.error };
                     }
@@ -814,17 +816,17 @@ export const TransactionHistoryScreen: React.FC = () => {
                       <Text style={styles.itemName}>{item.product.name}</Text>
                       <Text style={styles.itemCode}>{item.product.code}</Text>
                       <Text style={styles.itemQty}>
-                        {item.quantity} × Rp {item.unitPrice.toLocaleString('id-ID')}
+                        {item.quantity} × {formatCurrency(item.unitPrice)}
                         {item.unit ? ` / ${item.unit.name}` : ''}
                       </Text>
                       {item.discount > 0 && (
                         <Text style={styles.itemDiscount}>
-                          Diskon: Rp {item.discount.toLocaleString('id-ID')}
+                          Diskon: {formatCurrency(item.discount)}
                         </Text>
                       )}
                     </View>
                     <Text style={styles.itemSubtotal}>
-                      Rp {item.subtotal.toLocaleString('id-ID')}
+                      {formatCurrency(item.subtotal)}
                     </Text>
                   </View>
                 </GlassCard>
@@ -835,14 +837,14 @@ export const TransactionHistoryScreen: React.FC = () => {
                 <View style={styles.detailRow}>
                   <Text style={styles.detailLabel}>Subtotal</Text>
                   <Text style={styles.detailValue}>
-                    Rp {selectedSale.totalAmount.toLocaleString('id-ID')}
+                    {formatCurrency(selectedSale.totalAmount)}
                   </Text>
                 </View>
                 {selectedSale.discount > 0 && (
                   <View style={styles.detailRow}>
                     <Text style={styles.detailLabel}>Diskon</Text>
                     <Text style={[styles.detailValue, { color: Colors.error }]}>
-                      - Rp {selectedSale.discount.toLocaleString('id-ID')}
+                      - {formatCurrency(selectedSale.discount)}
                     </Text>
                   </View>
                 )}
@@ -850,26 +852,26 @@ export const TransactionHistoryScreen: React.FC = () => {
                   <View style={styles.detailRow}>
                     <Text style={styles.detailLabel}>Pajak</Text>
                     <Text style={styles.detailValue}>
-                      Rp {selectedSale.tax.toLocaleString('id-ID')}
+                      {formatCurrency(selectedSale.tax)}
                     </Text>
                   </View>
                 )}
                 <View style={[styles.detailRow, styles.grandTotalRow]}>
                   <Text style={styles.grandTotalLabel}>Grand Total</Text>
                   <Text style={styles.grandTotalVal}>
-                    Rp {selectedSale.grandTotal.toLocaleString('id-ID')}
+                    {formatCurrency(selectedSale.grandTotal)}
                   </Text>
                 </View>
                 <View style={styles.detailRow}>
                   <Text style={styles.detailLabel}>Bayar</Text>
                   <Text style={styles.detailValue}>
-                    Rp {selectedSale.paidAmount.toLocaleString('id-ID')}
+                    {formatCurrency(selectedSale.paidAmount)}
                   </Text>
                 </View>
                 <View style={styles.detailRow}>
                   <Text style={styles.detailLabel}>Kembalian</Text>
                   <Text style={[styles.detailValue, { color: Colors.success }]}>
-                    Rp {selectedSale.changeAmount.toLocaleString('id-ID')}
+                    {formatCurrency(selectedSale.changeAmount)}
                   </Text>
                 </View>
               </GlassCard>

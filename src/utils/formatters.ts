@@ -17,8 +17,10 @@ export const formatCurrency = (amount: number): string => {
   // UI-007: satu sumber format Rupiah — sama dengan yang selama ini
   // ditampilkan layar ("Rp 1.250.000", dengan spasi). Nilai bukan-angka
   // tidak lagi tampil "Rp NaN".
+  // Ronde 3 (M-13): bulatkan — server membulatkan, jadi tampil harus
+  // sama dengan yang tersimpan (tanpa ini "Rp 12.345,5" bisa tampil).
   if (!Number.isFinite(amount)) return 'Rp 0';
-  return `Rp ${amount.toLocaleString('id-ID')}`;
+  return `Rp ${Math.round(amount).toLocaleString('id-ID')}`;
 };
 
 export const formatNumber = (num: number): string => {
@@ -64,7 +66,7 @@ export const formatShortDate = (date: string | Date): string => {
 export const getPaymentMethodLabel = (method: string): string => {
   const labels: Record<string, string> = {
     CASH: 'Tunai',
-    TRANSFER: 'Transfer Bank',
+    TRANSFER: 'Transfer',
     CREDIT: 'Kredit/Hutang',
     DEBIT_CARD: 'Kartu Debit',
     QRIS: 'QRIS',

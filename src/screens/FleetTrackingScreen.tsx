@@ -3,7 +3,7 @@
  * Menampilkan peta, daftar armada terdaftar, sopir, dan status lokasi.
  * Background location berjalan otomatis saat screen aktif.
  */
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
   View,
   Text,
@@ -36,10 +36,10 @@ import { AppToast } from '../utils/toast';
 import { buildMapHtml } from '../utils/fleetMapHtml';
 import { formatDate, formatDateTime } from '../utils/formatters';
 import { useAuthStore } from '../stores/auth.store';
+// Ronde 3 (S-L02): nama task dipakai juga util logout — satu sumber.
+import { BACKGROUND_FLEET_LOCATION_TASK } from '../utils/fleetTracking';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
-
-export const BACKGROUND_FLEET_LOCATION_TASK = 'BACKGROUND_FLEET_LOCATION_TASK';
 
 try {
   if (TaskManager && typeof TaskManager.defineTask === 'function') {
@@ -110,6 +110,12 @@ const STATUS_CONFIG: Record<string, { label: string; color: string; bg: string; 
   MAINTENANCE: { label: 'Servis', color: '#2563EB', bg: 'rgba(37,99,235,0.12)', icon: 'construct' },
   OFF: { label: 'Nonaktif', color: '#6B7280', bg: 'rgba(107,114,128,0.12)', icon: 'power' },
 };
+
+// Ronde 3 (D-26): status tak dikenal JANGAN crash (cfg undefined) —
+// tampilkan status aslinya dengan warna netral.
+const FALLBACK_STATUS_CONFIG = { label: 'Tidak Diketahui', color: '#6B7280', bg: 'rgba(107,114,128,0.12)', icon: 'help-circle' };
+const getStatusConfig = (status: string) =>
+  STATUS_CONFIG[status] || { ...FALLBACK_STATUS_CONFIG, label: status ? `Status: ${status}` : 'Tidak Diketahui' };
 
 const VEHICLE_TYPE_ICONS: Record<string, string> = {
   TRUCK: 'bus-outline',
@@ -318,7 +324,7 @@ const VehicleFormModal: React.FC<{
             <Text style={fmStyles.label}>Status</Text>
             <View style={fmStyles.chipRow}>
               {STATUSES.map((s) => {
-                const cfg = STATUS_CONFIG[s];
+                const cfg = getStatusConfig(s);
                 return (
                   <TouchableOpacity
                     key={s}
@@ -425,9 +431,23 @@ export const FleetTrackingScreen: React.FC = () => {
   const checkAndResumeTracking = async () => {
     try {
       const savedVehicleId = await AsyncStorage.getItem('active_tracking_vehicle_id');
-      if (savedVehicleId) {
-        setTrackingVehicleId(savedVehicleId);
-        startForegroundWatch(savedVehicleId);
+      if (!savedVehicleId) return;
+      // Ronde 3 (D-27): dulu ID tersimpan langsung dianggap tracking aktif
+      // — padahal OS bisa mematikan task background (restart HP / hemat
+      // baterai) sehingga badge LIVE menyala tapi lokasi tidak terunggah.
+      // Verifikasi task masih terdaftar; bila tidak, bersihkan kunci dan
+      // jangan tampilkan LIVE.
+      const isRegistered = await TaskManager.isTaskRegisteredAsync(BACKGROUND_FLEET_LOCATION_TASK);
+      if (!isRegistered) {
+        await AsyncStorage.removeItem('active_tracking_vehicle_id').catch(() => {});
+        return;
+      }
+      setTrackingVehicleId(savedVehicleId);
+      const fgOk = await startForegroundWatch(savedVehicleId);
+      if (!fgOk) {
+        // Watch foreground gagal tapi background masih jalan — badge tetap
+        // benar (background mengunggah), hanya peta live yang tidak update.
+        console.warn('[FleetTracking] Resume: watch foreground gagal, background tetap aktif.');
       }
     } catch (e) {
       console.warn('[FleetTracking] Resume tracking error:', e);
@@ -525,11 +545,11 @@ export const FleetTrackingScreen: React.FC = () => {
       return;
     }
 
-    try {
-      // 1. Simpan ID armada ke AsyncStorage
-      await AsyncStorage.setItem('active_tracking_vehicle_id', vehicleId);
-      setTrackingVehicleId(vehicleId);
+    // 1. Simpan ID armada ke AsyncStorage (dibaca task background).
+    await AsyncStorage.setItem('active_tracking_vehicle_id', vehicleId);
 
+    let bgOk = false;
+    try {
       // 2. Daftarkan background location updates agar tetap aktif saat aplikasi di-close
       const isRegistered = await TaskManager.isTaskRegisteredAsync(BACKGROUND_FLEET_LOCATION_TASK);
       if (!isRegistered) {
@@ -544,19 +564,30 @@ export const FleetTrackingScreen: React.FC = () => {
           },
         });
       }
-
-      // 3. Jalankan foreground watcher untuk sinkronisasi peta live
-      startForegroundWatch(vehicleId);
-
-      AppToast.success('Tracking Aktif', 'Lokasi armada berjalan di latar belakang otomatis meski aplikasi ditutup.');
+      bgOk = true;
     } catch (err: any) {
       console.warn('[FleetTracking] Start tracking background error:', err);
-      startForegroundWatch(vehicleId);
+    }
+
+    // 3. Jalankan foreground watcher untuk sinkronisasi peta live.
+    // Ronde 3 (D-23/D-24): watcher mengembalikan sukses/gagal — toast
+    // dan badge LIVE hanya muncul bila minimal satu jalur benar-benar
+    // jalan. Sebelumnya toast "Tracking Aktif" muncul walau keduanya gagal.
+    const fgOk = await startForegroundWatch(vehicleId);
+    if (!bgOk && !fgOk) {
+      await AsyncStorage.removeItem('active_tracking_vehicle_id');
+      AppToast.error('Gagal', 'GPS tidak bisa diaktifkan. Periksa izin lokasi & GPS HP, lalu coba lagi.');
+      return;
+    }
+    setTrackingVehicleId(vehicleId);
+    if (bgOk) {
+      AppToast.success('Tracking Aktif', 'Lokasi armada berjalan di latar belakang otomatis meski aplikasi ditutup.');
+    } else {
       AppToast.info('Tracking Aktif', 'Lokasi armada aktif sinkronisasi saat aplikasi dibuka.');
     }
   };
 
-  const startForegroundWatch = async (vehicleId: string) => {
+  const startForegroundWatch = async (vehicleId: string): Promise<boolean> => {
     if (locationWatchRef.current) {
       locationWatchRef.current.remove();
     }
@@ -592,12 +623,20 @@ export const FleetTrackingScreen: React.FC = () => {
           }
         }
       );
+      return true;
     } catch (e) {
       console.warn('[FleetTracking] watchPositionAsync error:', e);
+      return false;
     }
   };
 
   const stopTracking = async () => {
+    // Ronde 3 (D-22): "Stop GPS" tidak boleh berbohong. Bila stop
+    // background gagal, kunci tersimpan TETAP dihapus (supaya tracking
+    // tidak bangkit saat buka ulang) TAPI status tracking dipertahankan
+    // dan pengguna diberi tahu — sebelumnya catch tetap mematikan badge
+    // sementara ID tersimpan dan tracking bangkit lagi saat dibuka.
+    let stopError: unknown = null;
     try {
       if (locationWatchRef.current) {
         locationWatchRef.current.remove();
@@ -607,13 +646,22 @@ export const FleetTrackingScreen: React.FC = () => {
       if (isRegistered) {
         await Location.stopLocationUpdatesAsync(BACKGROUND_FLEET_LOCATION_TASK);
       }
-      await AsyncStorage.removeItem('active_tracking_vehicle_id');
-      setTrackingVehicleId(null);
-      AppToast.info('Tracking Berhenti', 'Sinkronisasi lokasi armada telah dinonaktifkan.');
     } catch (e) {
+      stopError = e;
       console.warn('[FleetTracking] Stop tracking error:', e);
-      setTrackingVehicleId(null);
     }
+    try {
+      await AsyncStorage.removeItem('active_tracking_vehicle_id');
+    } catch (e) {
+      stopError = stopError ?? e;
+      console.warn('[FleetTracking] Gagal hapus kunci tracking:', e);
+    }
+    if (stopError) {
+      AppToast.error('Gagal', 'Tracking gagal dimatikan sepenuhnya. Coba lagi — bila tetap gagal, restart aplikasi.');
+      return;
+    }
+    setTrackingVehicleId(null);
+    AppToast.info('Tracking Berhenti', 'Sinkronisasi lokasi armada telah dinonaktifkan.');
   };
 
   // WS-1 (25 Nov 2026): popup panduan pertama kali untuk sopir yang
@@ -675,10 +723,13 @@ export const FleetTrackingScreen: React.FC = () => {
     }
     // stopTracking sengaja tidak dimasukkan ke deps: identitasnya berubah
     // tiap render dan effect ini hanya perlu jalan saat daftar/akun berubah.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [vehicles, trackingVehicleId, user, loading, loadError]);
 
   const handleSaveVehicle = async (data: any) => {
+    // Ronde 3 (M-12): guard di fungsi, bukan hanya prop disabled —
+    // dua ketukan cepat sebelum re-render tidak boleh menjalankan
+    // handler 2x (bisa bikin data master ganda).
+    if (saving) return;
     setSaving(true);
     try {
       if (editingVehicle) {
@@ -743,7 +794,17 @@ export const FleetTrackingScreen: React.FC = () => {
     maintenance: vehicles.filter((v) => v.status === 'MAINTENANCE').length,
   };
 
-  const mapHtml = buildMapHtml(vehicles, myLocation?.latitude, myLocation?.longitude);
+  // Ronde 3 (D-21): HTML peta HANYA dibuat ulang bila daftar kendaraan
+  // berubah. Sebelumnya dibuat ulang tiap render — lokasi saya berubah
+  // tiap 15 detik, WebView `source` ikut berubah dan peta me-reload
+  // penuh (zoom/popup reset). Lokasi saya dikirim via injectJavaScript.
+  // myLocation sengaja TIDAK masuk dep: lokasi saya dikirim ke peta via
+  // injectJavaScript, bukan lewat HTML baru.
+  const mapHtml = useMemo(
+    () => buildMapHtml(vehicles, myLocation?.latitude, myLocation?.longitude),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [vehicles],
+  );
 
   if (loading) {
     return (
@@ -888,6 +949,9 @@ export const FleetTrackingScreen: React.FC = () => {
             originWhitelist={['https://*']}
             onLoad={() => setMapError(false)}
             onError={(e) => { console.warn('[FleetTracking] WebView error:', e.nativeEvent); setMapError(true); }}
+            // Ronde 3 (D-25): gagal HTTP (mis. file peta diblokir)
+            // juga tampilkan overlay error, bukan peta kosong.
+            onHttpError={(e) => { console.warn('[FleetTracking] WebView HTTP error:', e.nativeEvent); setMapError(true); }}
           />
           {/* UI-144 (kat. D): peta gagal dimuat — overlay error + muat ulang. */}
           {mapError && (
@@ -912,7 +976,7 @@ export const FleetTrackingScreen: React.FC = () => {
                 {vehicles
                   .filter((v) => v.lastLocation)
                   .map((v) => {
-                    const cfg = STATUS_CONFIG[v.status];
+                    const cfg = getStatusConfig(v.status);
                     const isTracking = trackingVehicleId === v.id;
                     return (
                       <TouchableOpacity
@@ -993,7 +1057,7 @@ export const FleetTrackingScreen: React.FC = () => {
             </View>
           }
           renderItem={({ item: vehicle }) => {
-            const cfg = STATUS_CONFIG[vehicle.status];
+            const cfg = getStatusConfig(vehicle.status);
             const isTracking = trackingVehicleId === vehicle.id;
             // WS-1 (25 Nov 2026): tombol GPS "Mulai" HANYA untuk sopir yang
             // ditugaskan ke kendaraan ini (utama/pendamping), dari HP-nya

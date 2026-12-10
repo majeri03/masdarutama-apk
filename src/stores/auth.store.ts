@@ -108,11 +108,36 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       const { unregisterPushTokenFromServer } = await import('../hooks/usePushNotifications');
       await unregisterPushTokenFromServer();
     } catch {}
-    // Cabut sesi di server (best-effort): endpoint POST /api/auth/logout
-    // BELUM ADA di backend (Nov 2026) — request ini akan 404 dan diabaikan.
-    // Setelah backend menerapkannya (kontrak: menaikkan tokenVersion user
-    // sehingga token mobile lama tidak berlaku lagi), pemanggilan ini yang
-    // membuat logout benar-benar mencabut token, bukan sekadar hapus lokal.
+    // Ronde 3 (S-L03): metadata sync token dibersihkan saat logout —
+    // metadata pemilik lama tidak boleh tertinggal untuk pengguna
+    // berikutnya (unregister yang sukses sudah membersihkannya;
+    // ini backstop bila unregister gagal).
+    try {
+      const { clearPushTokenSync } = await import('../utils/pushTokenStore');
+      await clearPushTokenSync();
+    } catch {}
+    // Ronde 3 (S-L01/M-09): keranjang (aktif + hold) dibersihkan —
+    // sebelumnya pengguna berikutnya melihat keranjang kasir sebelumnya.
+    try {
+      const { useCartStore } = await import('../stores/cart.store');
+      useCartStore.getState().clearAllCarts();
+    } catch {}
+    // Ronde 3 (S-L02): tracking armada dimatikan — sebelumnya lokasi
+    // kendaraan pemilik lama terus diunggah untuk pengguna berikutnya.
+    try {
+      const { stopFleetTrackingOnLogout } = await import('../utils/fleetTracking');
+      await stopFleetTrackingOnLogout();
+    } catch {}
+    // Ronde 3 (Phase 4f): niat idempotency dibersihkan saat logout —
+    // kunci + fingerprint transaksi pemilik lama tidak boleh dipakai
+    // ulang oleh pengguna berikutnya di HP yang sama.
+    try {
+      const { clearAllIntents } = await import('../utils/intentKey');
+      await clearAllIntents();
+    } catch {}
+    // Cabut sesi di server (best-effort): POST /api/auth/logout ADA di
+    // backend (diverifikasi ronde 3 — menaikkan tokenVersion sehingga
+    // token mobile lama tidak berlaku lagi).
     try {
       await api.post('/api/auth/logout');
     } catch {}

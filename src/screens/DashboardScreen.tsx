@@ -23,6 +23,7 @@ import {
   type QuickActionDef,
   type QuickActionGate,
 } from '../utils/quickActions';
+import { toLocalDateString } from '../utils/dates';
 import { productService } from '../services/product.service';
 import { reportService } from '../services/report.service';
 import { salesService } from '../services/sales.service';
@@ -140,6 +141,14 @@ export const DashboardScreen = ({ navigation }: { navigation: any }) => {
   // "Rp 0" dan "Semua stok aman" PALSU. loadError menandai data tidak
   // bisa dipercaya, dan layar menampilkan pesan gagal + Coba Lagi.
   const [loadError, setLoadError] = useState(false);
+  // Ronde 3 (S-Y01): loadError global (semua gagal) TIDAK BOLEH dipakai
+  // per bagian — sebelumnya stok gagal + laporan sukses tetap tampil
+  // "Semua stok aman", dan sebaliknya. Tiap bagian punya error sendiri.
+  const [stockError, setStockError] = useState(false);
+  const [reportError, setReportError] = useState(false);
+  const [salesError, setSalesError] = useState(false);
+  // Ronde 3 (S-Y04): penjaga fetch ganda (focus + refresh bersamaan).
+  const fetchingRef = useRef(false);
   const [lowStockProducts, setLowStockProducts] = useState<Product[]>([]);
   const [financialReport, setFinancialReport] = useState<FinancialReport | null>(null);
   const [storeName, setStoreName] = useState("TB Masdar Utama");
@@ -165,10 +174,14 @@ export const DashboardScreen = ({ navigation }: { navigation: any }) => {
 
     // Accumulate sales amount matching dateString
     salesList.forEach((sale) => {
-      const saleDateString = new Date(sale.createdAt).toLocaleDateString('id-ID', { timeZone: 'Asia/Makassar' });
+      // Ronde 3: tanggal rusak tidak boleh melempar RangeError dan
+      // menghancurkan dashboard; grandTotal null dihitung 0.
+      const saleDate = new Date(sale.createdAt);
+      if (Number.isNaN(saleDate.getTime())) return;
+      const saleDateString = saleDate.toLocaleDateString('id-ID', { timeZone: 'Asia/Makassar' });
       const found = result.find(r => r.dateString === saleDateString);
       if (found) {
-        found.amount += sale.grandTotal;
+        found.amount += Number(sale.grandTotal) || 0;
       }
     });
 
@@ -176,18 +189,38 @@ export const DashboardScreen = ({ navigation }: { navigation: any }) => {
   };
 
   const fetchData = async () => {
+    // Ronde 3 (S-Y04): jangan jalan ganda.
+    if (fetchingRef.current) return;
+    fetchingRef.current = true;
     try {
+      // Ronde 3 (S-Y02): grafik 7 hari HARUS dibatasi 7 hari terakhir
+      // dengan sortOrder desc — sebelumnya limit 100 tanpa batas tanggal
+      // (urut default server bisa bukan terbaru, grafik bisa salah).
+      const today = new Date();
+      const weekAgo = new Date();
+      weekAgo.setDate(today.getDate() - 6);
       const [stockRes, reportRes, settingsRes, salesRes] = await Promise.all([
         productService.getProducts({ lowStock: true, limit: 5 }),
         reportService.getFinancialReport({ period: 'daily' }),
         api.get(API_ENDPOINTS.STORE_SETTINGS).catch(() => null),
-        salesService.getSales({ limit: 100 }),
+        salesService.getSales({
+          limit: 100,
+          dateFrom: toLocalDateString(weekAgo),
+          dateTo: toLocalDateString(today),
+          sortOrder: 'desc',
+        }),
       ]);
 
-      // UI-007 (kat. D): kalau SEMUA sumber data gagal, tandai loadError
-      // supaya layar tidak menampilkan angka 0 / "stok aman" palsu.
-      const anyOk = [stockRes, reportRes, salesRes].some((r: any) => r?.success);
-      setLoadError(!anyOk);
+      // Ronde 3 (S-Y01): error per bagian — loadError hanya bila SEMUA
+      // sumber gagal (untuk kotak error besar); tiap bagian menampilkan
+      // keadaannya sendiri.
+      const stockOk = Boolean((stockRes as any)?.success);
+      const reportOk = Boolean((reportRes as any)?.success);
+      const salesOk = Boolean((salesRes as any)?.success);
+      setStockError(!stockOk);
+      setReportError(!reportOk);
+      setSalesError(!salesOk);
+      setLoadError(!stockOk && !reportOk && !salesOk);
       if (stockRes.success && stockRes.data) {
         setLowStockProducts(stockRes.data.products || []);
       }
@@ -210,9 +243,13 @@ export const DashboardScreen = ({ navigation }: { navigation: any }) => {
     } catch (e) {
       console.warn('[DASHBOARD] Error fetching data:', e);
       setLoadError(true);
+      setStockError(true);
+      setReportError(true);
+      setSalesError(true);
     } finally {
       setLoading(false);
       setRefreshing(false);
+      fetchingRef.current = false;
     }
   };
 
@@ -310,7 +347,7 @@ export const DashboardScreen = ({ navigation }: { navigation: any }) => {
 
       {/* Metrics Row (Stat Cards) */}
       <Text style={styles.sectionTitle}>Ringkasan Transaksi Hari Ini</Text>
-      {loadError && !financialReport ? (
+      {reportError && !financialReport ? (
         <GlassCard padding={16} style={styles.emptyAlert} blur={false}>
           <Ionicons name="cloud-offline-outline" size={28} color={Colors.textTertiary} />
           <Text style={styles.emptyAlertText}>Ringkasan hari ini gagal dimuat. Tarik ke bawah untuk memuat ulang.</Text>
@@ -319,20 +356,35 @@ export const DashboardScreen = ({ navigation }: { navigation: any }) => {
         <View style={styles.statsRow}>
           <StatCard
             title="Omzet Kas"
-            value={loadError && !financialReport ? '—' : `Rp ${(financialReport?.totalRevenue || 0).toLocaleString('id-ID')}`}
+            value={reportError && !financialReport ? '—' : `Rp ${(financialReport?.totalRevenue || 0).toLocaleString('id-ID')}`}
             icon="cash-outline"
             iconColor={Colors.success}
           />
           <StatCard
             title="Transaksi"
-            value={loadError && !financialReport ? '—' : financialReport?.totalTransactions || 0}
+            value={reportError && !financialReport ? '—' : financialReport?.totalTransactions || 0}
             icon="cart-outline"
             iconColor={Colors.info}
           />
         </View>
       )}
+      {/* Ronde 3 (S-Y01): bila laporan gagal tapi data lama masih ada,
+          beri tahu angkanya mungkin basi. */}
+      {reportError && financialReport ? (
+        <Text style={{ color: Colors.warning, fontSize: FontSize.sm, marginTop: Spacing.sm }}>
+          Ringkasan di atas mungkin tidak terbaru — gagal memuat ulang.
+        </Text>
+      ) : null}
 
       {/* Weekly Sales Bar Chart */}
+      {salesError && weeklyData.length === 0 ? (
+        <View style={{ marginTop: Spacing.lg }}>
+          <GlassCard padding={20} style={styles.emptyAlert} blur={false}>
+            <Ionicons name="cloud-offline-outline" size={28} color={Colors.textTertiary} />
+            <Text style={styles.emptyAlertText}>Grafik penjualan gagal dimuat. Tarik ke bawah untuk memuat ulang.</Text>
+          </GlassCard>
+        </View>
+      ) : null}
       {weeklyData.length > 0 && (
         <View style={{ marginTop: Spacing.lg }}>
           <GlassCard padding={20} style={styles.chartCard} blur={false}>
@@ -627,7 +679,7 @@ export const DashboardScreen = ({ navigation }: { navigation: any }) => {
         </View>
       </View>
 
-      {loadError ? (
+      {stockError ? (
         <GlassCard padding={20} style={styles.emptyAlert} blur={false}>
           <Ionicons name="cloud-offline-outline" size={32} color={Colors.textTertiary} />
           <Text style={styles.emptyAlertText}>Peringatan stok gagal dimuat. Tarik ke bawah untuk memuat ulang.</Text>

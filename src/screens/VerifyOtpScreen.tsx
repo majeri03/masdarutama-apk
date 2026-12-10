@@ -45,6 +45,7 @@ import { Colors, BorderRadius, Spacing, FontSize, FontWeight } from '../constant
 import { GradientButton } from '../components/ui';
 import { authService } from '../services/auth.service';
 import { AppToast } from '../utils/toast';
+import * as SecureStore from 'expo-secure-store';
 
 // Jeda kirim ulang di UI (60 detik). Batas sebenarnya ditegakkan server
 // (1x/menit); angka ini hanya supaya tombol tidak bisa ditekan bertubi-tubi.
@@ -108,8 +109,12 @@ export const VerifyOtpScreen: React.FC = () => {
       if (res.success) {
         AppToast.success('Sukses', res.message || 'Email berhasil diverifikasi. Akun Anda sudah aktif — silakan login.');
         setCode('');
+        // Ronde 3 (S-E03): simpan email supaya layar Login terisi
+        // otomatis — sebelumnya pengguna harus mengetik ulang email
+        // yang baru saja diverifikasi. Login membaca 'saved_email'.
+        await SecureStore.setItemAsync('saved_email', email.trim()).catch(() => {});
         // Kembali ke Login — akun sudah aktif, tinggal masuk.
-        navigation.navigate('Login');
+        navigation.navigate('Login', { email: email.trim() });
       } else {
         AppToast.error('Verifikasi Gagal', res.error || 'Kode tidak valid atau sudah kedaluwarsa');
       }

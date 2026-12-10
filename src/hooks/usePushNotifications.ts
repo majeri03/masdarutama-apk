@@ -18,6 +18,7 @@ import {
   clearPushToken,
   readPushTokenSync,
   writePushTokenSync,
+  clearPushTokenSync,
 } from '../utils/pushTokenStore';
 
 
@@ -182,9 +183,12 @@ export const navigateToScreen = (screen: string, params?: any): boolean => {
 
   try {
     if (!route) {
-      // Fallback: coba navigate langsung, jika gagal buka NotificationCenter
-      (navigationRef as any).navigate(screen, params);
-      return true;
+      // Ronde 3 (D-18): rute tak dikenal JANGAN diklaim berhasil —
+      // navigate() untuk rute tak dikenal tidak melempar (hanya warning),
+      // jadi pemanggil mengira berhasil padahal tidak ke mana-mana.
+      // Kembalikan false supaya pemanggil jatuh ke NotificationCenter.
+      console.warn('[PushNotif] Screen notifikasi tidak dikenal:', screen);
+      return false;
     }
 
     if (route.type === 'tab') {
@@ -257,7 +261,8 @@ export async function registerForPushNotificationsAsync(): Promise<string | unde
   try {
     const tokenData = await Notifications.getExpoPushTokenAsync({ projectId });
     if (tokenData?.data) {
-      console.log('[PushNotif] Expo Push Token berhasil didapat:', tokenData.data.slice(0, 40) + '...');
+      // Token (termasuk prefix-nya) TIDAK PERNAH di-log — APK-LOW-02.
+      console.log('[PushNotif] Expo Push Token berhasil didapat.');
       return tokenData.data;
     }
   } catch (e: any) {
@@ -265,7 +270,7 @@ export async function registerForPushNotificationsAsync(): Promise<string | unde
     try {
       const tokenData = await Notifications.getExpoPushTokenAsync();
       if (tokenData?.data) {
-        console.log('[PushNotif] Expo Push Token (fallback) berhasil:', tokenData.data.slice(0, 40) + '...');
+        console.log('[PushNotif] Expo Push Token (fallback) berhasil didapat.');
         return tokenData.data;
       }
     } catch (e2: any) {
@@ -298,7 +303,9 @@ export async function sendTestNotification(): Promise<{ ok: boolean; permission:
   await scheduleLocalNotification(
     '🔔 Tes Notifikasi Masdar Utama',
     'Kalau banner ini muncul, notifikasi lokal HP kamu sudah jalan. Kalau pesanan tetap tidak muncul, masalahnya di server/token push.',
-    { screen: 'NotificationCenter' },
+    // Ronde 3 (D-12): banner tes bukan baris notifikasi — jangan masuk
+    // pusat notifikasi.
+    { screen: 'NotificationCenter', kind: 'system' },
     NOTIF_CHANNEL_ID,
   );
   return { ok: true, permission: status };
@@ -353,21 +360,48 @@ export async function syncPushTokenToServer(customToken?: string): Promise<strin
   }
 }
 
-export async function unregisterPushTokenFromServer(): Promise<void> {
+export async function unregisterPushTokenFromServer(): Promise<boolean> {
   try {
     // FIX (Nov 2026): sebelumnya fungsi ini memanggil register lagi untuk
     // mendapatkan token — itu meminta izin ulang dan bisa gagal saat logout.
     // Sekarang pakai token yang sudah tersimpan saat sync.
     const token = await getPushToken();
-    if (!token) return;
+    if (!token) {
+      await clearPushTokenSync().catch(() => {});
+      return true;
+    }
 
-    await api.delete('/api/notifications/register-token', {
-      data: { token },
-    }).catch(() => {});
+    let ok = false;
+    try {
+      await api.delete('/api/notifications/register-token', {
+        data: { token },
+      });
+      ok = true;
+    } catch {
+      // Fallback ke endpoint legacy (cerminan syncPushTokenToServer).
+      try {
+        await api.delete('/api/users/push-token', { data: { token } });
+        ok = true;
+      } catch {
+        ok = false;
+      }
+    }
+    if (!ok) {
+      // Ronde 3 (S-N02/LOG-A): JANGAN hapus token lokal bila server
+      // belum mengonfirmasi — token yang terhapus lokal tapi masih
+      // terdaftar di server membuat push pemilik lama terus masuk ke
+      // HP ini. Token dipertahankan supaya percobaan berikutnya (login
+      // ulang / sync foreground) bisa membatalkannya.
+      console.warn('[PushNotif] Gagal menghapus token dari server — token lokal dipertahankan.');
+      return false;
+    }
     await clearPushToken();
+    await clearPushTokenSync().catch(() => {});
     console.log('[PushNotif] Token berhasil dihapus dari server');
+    return true;
   } catch (err) {
     console.warn('[PushNotif] Gagal menghapus token:', err);
+    return false;
   }
 }
 
@@ -418,15 +452,13 @@ export function usePushNotifications() {
     // 2. Listener: notifikasi diterima saat app FOREGROUND
     //    → Simpan ke in-app center & trigger real-time refresh ke screen aktif
     notificationListener.current = Notifications.addNotificationReceivedListener((notification) => {
+      // Ronde 3 (S-N01): push yang masuk sesudah logout JANGAN masuk
+      // pusat notifikasi — itu milik pemilik sebelumnya di HP yang sama.
+      if (!useAuthStore.getState().isAuthenticated) return;
       const { title, body, data } = notification.request.content;
 
       // Skip notifikasi dengan konten kosong (mencegah entri blank di notification center)
       if (!title || !body || title.trim() === '' || body.trim() === '') return;
-
-      const state = useNotificationCenterStore.getState();
-
-      // Trigger automatic UI refresh across screens
-      state.triggerRefresh();
 
       // WS-2: normalisasi data push (lewat FCM, `params` bisa sampai sebagai
       // string JSON) + sanitasi body JSON mentah + dedupKey turunan dari
@@ -434,6 +466,16 @@ export function usePushNotifications() {
       // tampil berdua dengan salinan server-nya, dan body JSON mentah bisa
       // lolos ke pusat notifikasi.
       const typedData = normalizeNotificationData(data);
+      // Ronde 3 (D-12): banner ringkasan/tes/pengingat sistem bukan baris
+      // notifikasi — jangan masuk pusat notifikasi (dan jangan trigger
+      // refresh sia-sia).
+      if ((typedData as any)?.kind === 'system') return;
+
+      const state = useNotificationCenterStore.getState();
+
+      // Trigger automatic UI refresh across screens
+      state.triggerRefresh();
+
       state.addNotification({
         id: typeof typedData.id === 'string' ? typedData.id : undefined,
         dedupKey: deriveDedupKey(typedData, typeof typedData.dedupKey === 'string' ? typedData.dedupKey : undefined),
@@ -464,15 +506,21 @@ export function usePushNotifications() {
         screen = route.type === 'tab' ? route.tabName : route.stackName;
       }
 
-      // Log sementara (Nov 2026): pastikan params DO sampai ke listener.
-      // Kalau log ini tidak pernah muncul / params kosong, masalahnya ada di
-      // payload push (FCM), bukan di layar. Hapus setelah terkonfirmasi.
-      console.log('[PushTap]', JSON.stringify({ screen, type: notifType, params }));
+      // Ronde 3 (S-N01): ketukan sesudah logout JANGAN memasukkan
+      // notifikasi ke pusat notifikasi pemilik sebelumnya. Saat sesi
+      // masih dicek (isLoading) tetap lanjut — navigasi di bawah
+      // menunggu hasil cek sesi.
+      const authNow = useAuthStore.getState();
+      if (!authNow.isAuthenticated && !authNow.isLoading) return;
 
       // Simpan ke notification center jika ada konten valid
-      if (title && body && title.trim() !== '' && body.trim() !== '') {
+      // Ronde 3 (D-12): banner sistem (ringkasan/tes) bukan baris.
+      if (title && body && title.trim() !== '' && body.trim() !== '' && (typedData as any)?.kind !== 'system') {
         const state = useNotificationCenterStore.getState();
-        state.addNotification({
+        // Ronde 3 (D-15): addNotification mengembalikan ID (dibuat bila
+        // push tanpa ID server) — tandai dibaca pakai ID itu, bukan
+        // hanya bila ada ID server.
+        const addedId = state.addNotification({
           id: typeof typedData?.id === 'string' ? typedData.id : undefined,
           dedupKey: deriveDedupKey(typedData, typeof typedData?.dedupKey === 'string' ? typedData.dedupKey : undefined),
           title: title || 'Notifikasi Baru',
@@ -480,7 +528,7 @@ export function usePushNotifications() {
           data: typedData || {},
         });
         // Ketuk = dibaca (dulu tidak pernah ditandai, badge tidak turun).
-        if (typeof typedData?.id === 'string') state.markAsRead(typedData.id);
+        if (addedId) state.markAsRead(addedId);
       }
 
       // Fungsi navigasi dengan retry saat cold start

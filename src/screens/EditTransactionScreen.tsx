@@ -7,6 +7,7 @@ import api from '../services/api';
 import { salesService } from '../services/sales.service';
 import { productService } from '../services/product.service';
 import { AppToast } from '../utils/toast';
+import { parseQuantity, parseRupiah } from '../utils/moneyInput';
 import { useAuthStore } from '../stores/auth.store';
 import { useNavigation, useRoute } from '@react-navigation/native';
 
@@ -51,6 +52,9 @@ export const EditTransactionScreen = () => {
 
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>('');
   const [items, setItems] = useState<EditItem[]>([]);
+  // Ronde 3 (S-V01): snapshot awal untuk konfirmasi "buang perubahan"
+  // saat Back ditekan di tengah edit.
+  const initialSnapshotRef = React.useRef<string | null>(null);
   const [paymentMethod, setPaymentMethod] = useState<string>('CASH');
   const [paidAmount, setPaidAmount] = useState<string>('0');
   const [notes, setNotes] = useState<string>('');
@@ -117,6 +121,53 @@ export const EditTransactionScreen = () => {
           };
         });
         setItems(mappedItems);
+        // Ronde 3 (M-07): produk yang tidak ada di 500 produk aktif
+        // pertama (nonaktif / di luar limit) membuat barisnya macet
+        // permanen (satuan kosong -> simpan selalu ditolak). Ambil
+        // produk itu satu per satu — endpoint detail tidak memfilter
+        // isActive dan tidak kena limit.
+        const missingIds = [...new Set(
+          mappedItems.filter((m) => m.availableUnits.length === 0).map((m) => m.productId),
+        )];
+        if (missingIds.length > 0) {
+          const results = await Promise.allSettled(
+            missingIds.map((id) => productService.getProductById(id)),
+          );
+          const byId = new Map<string, any>();
+          results.forEach((r, i) => {
+            if (r.status === 'fulfilled' && r.value.success && (r.value as any).data) {
+              byId.set(missingIds[i], (r.value as any).data);
+            }
+          });
+          if (byId.size > 0) {
+            mappedItems.forEach((m) => {
+              const prod = byId.get(m.productId);
+              if (prod?.productUnits?.length) {
+                m.availableUnits = prod.productUnits;
+                const pu = prod.productUnits.find((p: any) => p.unitId === m.unitId);
+                if (pu) {
+                  m.productUnitId = pu.id;
+                  m.unitName = pu.unit?.name ?? m.unitName;
+                }
+              }
+            });
+            setItems([...mappedItems]);
+          }
+          const stillStuck = mappedItems.filter((m) => !m.productUnitId);
+          if (stillStuck.length > 0) {
+            AppToast.info(
+              'Perhatian',
+              `Produk "${stillStuck[0].productName || 'tidak dikenal'}" tidak lagi tersedia — satuannya tidak bisa diubah. Hapus barisnya bila tidak diperlukan.`,
+            );
+          }
+        }
+        initialSnapshotRef.current = JSON.stringify({
+          items: mappedItems,
+          customerId: sd.customerId || '',
+          paymentMethod: sd.paymentMethod || 'CASH',
+          paidAmount: String(sd.paidAmount ?? 0),
+          notes: sd.notes || '',
+        });
       } else {
         AppToast.error('Error', 'Gagal memuat data transaksi');
         navigation.goBack();
@@ -138,6 +189,33 @@ export const EditTransactionScreen = () => {
     }
     fetchInitialData();
   }, [fetchInitialData, hasMinRole, navigation]);
+
+  // Ronde 3 (S-V01): Back (tombol HP / gesture / header) di tengah edit
+  // tidak lagi membuang perubahan diam-diam — tanya dulu bila ada
+  // perubahan yang belum disimpan.
+  useEffect(() => {
+    const unsub = navigation.addListener('beforeRemove', (e: any) => {
+      if (!initialSnapshotRef.current) return;
+      const current = JSON.stringify({
+        items,
+        customerId: selectedCustomerId,
+        paymentMethod,
+        paidAmount,
+        notes,
+      });
+      if (current === initialSnapshotRef.current) return;
+      e.preventDefault();
+      Alert.alert(
+        'Buang Perubahan?',
+        'Perubahan yang belum disimpan akan hilang.',
+        [
+          { text: 'Batal', style: 'cancel' },
+          { text: 'Buang', style: 'destructive', onPress: () => navigation.dispatch(e.data.action) },
+        ],
+      );
+    });
+    return unsub;
+  }, [navigation, items, selectedCustomerId, paymentMethod, paidAmount, notes]);
 
   const handleAddProduct = (product: any) => {
     const primaryUnit = product.productUnits.find((u: any) => u.isPrimary) || product.productUnits[0];
@@ -186,7 +264,17 @@ export const EditTransactionScreen = () => {
   };
 
   const updateItemField = (index: number, field: 'quantity' | 'unitPrice' | 'discount', rawValue: string) => {
-    const value = Number(rawValue) || 0;
+    // Ronde 3 (M-06): Number('abc') || 0 diam-diam menolkan field, qty
+    // pecahan ("1,5") dan harga negatif lolos. Parse id-ID; ketikan
+    // tidak valid dibiarkan pada nilai lama (tidak diubah diam-diam).
+    const parsed = field === 'quantity' ? parseQuantity(rawValue) : parseRupiah(rawValue);
+    if (parsed === null) return;
+    if (field === 'quantity' && (!Number.isInteger(parsed) || parsed < 1)) {
+      AppToast.info('Perhatian', 'Kuantitas harus bilangan bulat minimal 1.');
+      return;
+    }
+    if ((field === 'unitPrice' || field === 'discount') && parsed < 0) return;
+    const value = parsed;
     setItems(prev => {
       const updated = [...prev];
       const item = { ...updated[index], [field]: value };
@@ -204,8 +292,14 @@ export const EditTransactionScreen = () => {
   const totalAmount = items.reduce((sum, i) => sum + i.quantity * i.unitPrice, 0);
   const totalDiscount = items.reduce((sum, i) => sum + i.discount, 0);
   const grandTotal = Math.max(0, totalAmount - totalDiscount);
+  // Ronde 3 (M-06/M-17): jumlah bayar diparse sekali sebagai Rupiah
+  // id-ID ("100.000" = Rp 100.000, "abc" = tidak valid) dan dipakai
+  // simpan + tampilan supaya tidak beda.
+  const paidNum = parseRupiah(paidAmount);
 
   const handleSubmit = async () => {
+    // Ronde 3 (M-12): guard di dalam fungsi, bukan hanya di tombol.
+    if (submitting) return;
     if (!selectedCustomerId) return AppToast.error('Peringatan', 'Pilih customer terlebih dahulu');
     if (items.length === 0) return AppToast.error('Peringatan', 'Tambahkan minimal 1 barang');
 
@@ -233,6 +327,18 @@ export const EditTransactionScreen = () => {
       return AppToast.error('Peringatan', `Satuan produk "${missingUnit.productName}" tidak valid`);
     }
 
+    // Ronde 3 (M-06): jumlah bayar tidak valid / kurang bayar tunai /
+    // DP melebihi total ditolak di sini, bukan oleh server.
+    if (paidNum === null) {
+      return AppToast.error('Peringatan', 'Jumlah bayar tidak valid. Masukkan angka Rupiah bulat (mis. 100000).');
+    }
+    if (paymentMethod === 'CASH' && paidNum < grandTotal) {
+      return AppToast.error('Peringatan', 'Jumlah bayar kurang dari grand total.');
+    }
+    if (paymentMethod === 'CREDIT' && paidNum > grandTotal) {
+      return AppToast.error('Peringatan', 'DP tidak boleh melebihi grand total.');
+    }
+
     setSubmitting(true);
     try {
       const payload = {
@@ -240,10 +346,12 @@ export const EditTransactionScreen = () => {
         paymentMethod,
         totalAmount,
         discount: totalDiscount,
-        tax: 0,
+        // Ronde 3 (M-06): pajak lama dipertahankan — sebelumnya selalu
+        // dikirim 0 sehingga pajak transaksi lama terhapus diam-diam.
+        tax: Number(saleData?.tax) || 0,
         grandTotal,
-        paidAmount: Number(paidAmount),
-        changeAmount: Math.max(0, Number(paidAmount) - grandTotal),
+        paidAmount: paidNum,
+        changeAmount: Math.max(0, paidNum - grandTotal),
         notes,
         items: items.map(i => ({
           productId: i.productId,
@@ -258,6 +366,14 @@ export const EditTransactionScreen = () => {
       const res = await api.put(`/api/sales/${saleId}`, payload);
       if (res.data.success) {
         AppToast.success('Berhasil', res.data.message || 'Transaksi berhasil diedit');
+        // Tandai sudah tersimpan supaya konfirmasi Back tidak muncul.
+        initialSnapshotRef.current = JSON.stringify({
+          items,
+          customerId: selectedCustomerId,
+          paymentMethod,
+          paidAmount,
+          notes,
+        });
         navigation.goBack();
       } else {
         AppToast.error('Gagal', res.data.error || res.data.message || 'Terjadi kesalahan');
@@ -519,20 +635,28 @@ export const EditTransactionScreen = () => {
             </Text>
           </View>
           {/* UI-007 (kat. E): untuk Piutang, "Kembalian" salah kaprah —
-              yang tersisa adalah utang (Sisa Piutang), bukan kembalian. */}
-          {Number(paidAmount) > 0 && (
+              yang tersisa adalah utang (Sisa Piutang), bukan kembalian.
+              Ronde 3 (M-17): DP melebihi total pada CREDIT juga bukan
+              kembalian — tampilkan Lunas Rp 0. */}
+          {(paidNum ?? 0) > 0 && (
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 4 }}>
               <Text style={{ color: Colors.textSecondary }}>
-                {paymentMethod === 'CREDIT' && Number(paidAmount) < grandTotal ? 'Sisa Piutang' : 'Kembalian'}
+                {paymentMethod === 'CREDIT' && (paidNum ?? 0) < grandTotal
+                  ? 'Sisa Piutang'
+                  : paymentMethod === 'CREDIT'
+                    ? 'Lunas'
+                    : 'Kembalian'}
               </Text>
               <Text
                 style={{
-                  color: paymentMethod === 'CREDIT' && Number(paidAmount) < grandTotal ? Colors.error : Colors.success,
+                  color: paymentMethod === 'CREDIT' && (paidNum ?? 0) < grandTotal ? Colors.error : Colors.success,
                 }}
               >
-                Rp {paymentMethod === 'CREDIT' && Number(paidAmount) < grandTotal
-                  ? (grandTotal - Number(paidAmount)).toLocaleString('id-ID')
-                  : Math.max(0, Number(paidAmount) - grandTotal).toLocaleString('id-ID')}
+                Rp {paymentMethod === 'CREDIT' && (paidNum ?? 0) < grandTotal
+                  ? (grandTotal - (paidNum ?? 0)).toLocaleString('id-ID')
+                  : paymentMethod === 'CREDIT'
+                    ? '0'
+                    : Math.max(0, (paidNum ?? 0) - grandTotal).toLocaleString('id-ID')}
               </Text>
             </View>
           )}

@@ -17,6 +17,7 @@ import { Colors, Spacing, FontSize, FontWeight, BorderRadius } from '../constant
 import { GlassCard } from '../components/ui';
 import { printerService, PrinterType, BleNotEnabledError, BlePermissionError } from '../services/printer.service';
 import { AppToast } from '../utils/toast';
+import { acquirePrintLock, releasePrintLock } from '../utils/printLock';
 import * as IntentLauncher from 'expo-intent-launcher';
 
 interface ErrorBoundaryProps {
@@ -322,11 +323,16 @@ const DeviceSettingsContent: React.FC = () => {
     if (activePrinter.type === 'SYSTEM') {
       return AppToast.info('Info', 'Test print untuk Printer Sistem dilakukan saat transaksi.');
     }
+    // Ronde 3 (D-32): test print sebelumnya melewati printLock — bisa
+    // bertabrakan dengan cetak struk yang sedang jalan (output tercampur).
+    if (!acquirePrintLock()) return;
     try {
       await printerService.printText('TES PRINT BERHASIL!\nTB MASDAR UTAMA\n-----------------\n\n\n');
       AppToast.success('Berhasil', 'Mencetak halaman tes...');
     } catch (e) {
       AppToast.error('Gagal Cetak', 'Pastikan printer menyala dan terkoneksi.');
+    } finally {
+      releasePrintLock();
     }
   };
 
