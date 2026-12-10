@@ -24,8 +24,9 @@ import { useAuthStore } from '../stores/auth.store';
 import type { Product } from '../types';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { AppToast } from '../utils/toast';
-import { generateIdempotencyKey } from '../utils/idempotency';
-import { isFractionalForDiscreteUnit } from '../utils/units';
+import { getOrCreateIntent, clearIntent, stableFingerprint } from '../utils/intentKey';
+import { parseQuantity } from '../utils/moneyInput';
+import { mergeUniqueById } from '../utils/list';
 import { useDebouncedValue } from '../utils/debounce';
 
 const MOVEMENT_LABEL: Record<string, string> = {
@@ -64,8 +65,8 @@ export const StockOpnameScreen: React.FC = () => {
   // Adjustment Modal
   const [showAdjModal, setShowAdjModal] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  // APK-LOG-01: satu kunci per niat opname (lihat POSScreen).
-  const opnameKeyRef = useRef<string | null>(null);
+  // Ronde 3 (LOG-B): kunci niat opname kini dipersist via `intentKey`
+  // (AsyncStorage) + fingerprint isi — lihat `handleAdjustmentSubmit`.
 
   // Form adjustment states
   const [products, setProducts] = useState<Product[]>([]);
@@ -104,12 +105,16 @@ export const StockOpnameScreen: React.FC = () => {
         if (reset || pageNum === 1) {
           setMovements(list);
         } else {
-          setMovements((prev) => [...prev, ...list]);
+          setMovements((prev) => mergeUniqueById(prev, list));
         }
 
         if (pagination) {
           setTotalPages(pagination.totalPages || 1);
         }
+      } else if (pageNum === 1) {
+        // Ronde 3 (F-11): gagal non-exception (mis. res.success=false)
+        // sebelumnya diam — daftar lama/kosong tampil tanpa penjelasan.
+        setLoadError(true);
       }
     } catch (e) {
       setLoadError(true);
@@ -176,10 +181,14 @@ export const StockOpnameScreen: React.FC = () => {
     setShowScanner(false);
     setLoadingProducts(true);
     try {
-      const res = await productService.getProducts({ search: data, limit: 2 });
-      if (res.success && res.data?.products && res.data.products.length > 0) {
-        setSelectedProduct(res.data.products[0]);
-        setSearchProductQuery(res.data.products[0].name);
+      // Ronde 3 (F-07): pencarian teks itu fuzzy — hasil pertama BELUM
+      // tentu produk yang dipindai. Cocokkan barcode secara persis;
+      // bila tidak ada yang cocok, beri tahu (jangan pilih produk salah).
+      const res = await productService.getProducts({ search: data, limit: 10 });
+      const exact = res.data?.products?.find((p: any) => p.barcode === data);
+      if (res.success && exact) {
+        setSelectedProduct(exact);
+        setSearchProductQuery(exact.name);
       } else {
         Alert.alert('Tidak Ditemukan', `Produk dengan barcode "${data}" tidak ditemukan.`);
       }
@@ -214,19 +223,27 @@ export const StockOpnameScreen: React.FC = () => {
       AppToast.error('Peringatan', 'Jumlah stok wajib diisi — kosong bukan 0. Ketik 0 kalau stok memang kosong.');
       return;
     }
-    const qty = Number(quantityStr);
-    if (isNaN(qty) || qty < 0) {
+    // Ronde 3 (M-02 kelas): "100.000" = 100.000 (bukan 100); "abc"
+    // ditolak; "1,5" diparse sebagai 1,5 lalu ditolak di bawah karena
+    // server hanya terima qty bulat.
+    const qty = parseQuantity(quantityStr);
+    if (qty === null || qty < 0) {
       AppToast.error('Peringatan', 'Masukkan jumlah stok valid (minimal 0).');
       return;
     }
-    // APK-LOW-07: tolak pecahan (mis. 1,5) untuk satuan diskrit (sak,
-    // pcs, ...). Satuan kontinu (kg/liter) tetap boleh pecahan; satuan
-    // yang tidak dikenal dibiarkan lolos (fail-open, server memutuskan).
+    // Ronde 3: server menolak SEMUA qty pecahan (zod int) — tolak di sini
+    // dengan pesan jelas, bukan dengan error generik dari server.
     const primaryUnit =
       (selectedProduct as any).productUnits?.find((pu: any) => pu.isPrimary) ||
       (selectedProduct as any).productUnits?.[0];
-    if (isFractionalForDiscreteUnit(qty, primaryUnit?.unit?.name)) {
-      AppToast.error('Peringatan', `Jumlah stok untuk satuan ${primaryUnit.unit.name} harus bilangan bulat (mis. 1, bukan 1,5).`);
+    if (!Number.isInteger(qty)) {
+      const unitName = primaryUnit?.unit?.name;
+      AppToast.error(
+        'Peringatan',
+        unitName
+          ? `Jumlah stok untuk satuan ${unitName} harus bilangan bulat (mis. 1, bukan 1,5).`
+          : 'Jumlah stok harus bilangan bulat (mis. 1, bukan 1,5).',
+      );
       return;
     }
     if (!notes.trim()) {
@@ -234,21 +251,29 @@ export const StockOpnameScreen: React.FC = () => {
       return;
     }
 
+    if (submitting) return;
     setSubmitting(true);
     try {
-      if (!opnameKeyRef.current) {
-        opnameKeyRef.current = generateIdempotencyKey();
-      }
+      // Ronde 3 (LOG-B): kunci niat dipersist + fingerprint isi.
+      const intent = await getOrCreateIntent(
+        'opname',
+        stableFingerprint({
+          productId: selectedProduct.id,
+          type: adjType,
+          quantity: qty,
+          notes: notes.trim(),
+        }),
+      );
       const res = await stockService.createAdjustment({
         productId: selectedProduct.id,
         type: adjType,
         quantity: qty,
         notes: notes.trim(),
-        idempotencyKey: opnameKeyRef.current,
+        idempotencyKey: intent.key,
       });
 
       if (res.success) {
-        opnameKeyRef.current = null;
+        await clearIntent('opname');
         Alert.alert('Sukses', `Stock Opname produk "${selectedProduct.name}" berhasil disimpan.`);
         setShowAdjModal(false);
         fetchMovements(1, true);

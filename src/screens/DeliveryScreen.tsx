@@ -242,6 +242,28 @@ export const DeliveryScreen: React.FC = () => {
       loadData(cleaned);
     }
   }, [route.params?.search, route.params?.doNumber]);
+
+  // Ronde 3 (S-N15): ketuk notifikasi pengiriman membawa doId — buka
+  // LANGSUNG detail DO itu, bukan sekadar daftar. Sebelumnya doId
+  // dibuang dan pengguna harus mencari sendiri DO-nya.
+  useEffect(() => {
+    const doId = route.params?.doId;
+    if (!doId) return;
+    (async () => {
+      try {
+        const res = await deliveryService.getDeliveryOrderById(String(doId));
+        if (res.success && res.data) {
+          setSelectedDO(res.data);
+          setProofImageFailed(false);
+          setShowDetailsModal(true);
+        } else {
+          AppToast.error('Gagal', res.error || 'Surat jalan tidak ditemukan.');
+        }
+      } catch (e) {
+        AppToast.error('Error', 'Gagal memuat detail surat jalan.');
+      }
+    })();
+  }, [route.params?.doId]);
   const [statusFilter, setStatusFilter] = useState<string>('');
   const [startDate, setStartDate] = useState<Date | null>(null);
   const [endDate, setEndDate] = useState<Date | null>(null);
@@ -256,6 +278,10 @@ export const DeliveryScreen: React.FC = () => {
   const [newStatus, setNewStatus] = useState<'PENDING' | 'IN_TRANSIT' | 'DELIVERED' | 'CANCELLED'>('PENDING');
   const [receivedBy, setReceivedBy] = useState('');
   const [deliveryProofUrl, setDeliveryProofUrl] = useState<string | null>(null);
+  // Ronde 3 (D-56): ukuran asli file bukti (dari hasil upload), bukan
+  // tebakan 200 KB — dipakai saat sinkronisasi ke tabel DeliveryPhoto.
+  const [deliveryProofSizeBytes, setDeliveryProofSizeBytes] = useState<number | null>(null);
+  const [editProofSizeBytes, setEditProofSizeBytes] = useState<number | null>(null);
 
   // Edit DO Modal (Superadmin / Admin Only)
   const [showEditModal, setShowEditModal] = useState(false);
@@ -778,14 +804,15 @@ export const DeliveryScreen: React.FC = () => {
       if (res.success) {
         // Jika ada foto bukti baru, daftarkan juga ke endpoint photos agar tersinkron ke tabel DeliveryPhoto
         if (deliveryProofUrl) {
-          const estimatedSize = 200 * 1024; // 200 KB fallback
           const filename = deliveryProofUrl.split('/files/')[1]
             || deliveryProofUrl.split('/').pop()
             || deliveryProofUrl;
           deliveryService.addDeliveryPhoto(selectedDO.id, {
             url: deliveryProofUrl,
             filename,
-            sizeBytes: estimatedSize,
+            // Ronde 3 (D-56): ukuran asli dari hasil upload; bila tidak
+            // diketahui, kirim tanpa sizeBytes (server boleh kosong).
+            ...(deliveryProofSizeBytes ? { sizeBytes: deliveryProofSizeBytes } : {}),
             mimeType: 'image/jpeg',
           }).catch((err) => console.warn('[DO_PHOTO_SYNC_WARN]', err));
         }
@@ -793,6 +820,8 @@ export const DeliveryScreen: React.FC = () => {
         AppToast.success('Sukses', 'Status Surat Jalan berhasil diperbarui!');
         setShowStatusModal(false);
         setDeliveryProofUrl(null);
+        setDeliveryProofSizeBytes(null);
+        setReceivedBy('');
         if (selectedDO) {
           setSelectedDO({
             ...selectedDO,
@@ -866,14 +895,14 @@ export const DeliveryScreen: React.FC = () => {
       if (res.success) {
         // Sinkron foto baru ke tabel DeliveryPhoto
         if (editProofImage && editProofImage !== selectedDO.proofImage) {
-          const estimatedSize = 200 * 1024;
           const filename = editProofImage.split('/files/')[1]
             || editProofImage.split('/').pop()
             || editProofImage;
           deliveryService.addDeliveryPhoto(selectedDO.id, {
             url: editProofImage,
             filename,
-            sizeBytes: estimatedSize,
+            // Ronde 3 (D-56): ukuran asli dari hasil upload.
+            ...(editProofSizeBytes ? { sizeBytes: editProofSizeBytes } : {}),
             mimeType: 'image/jpeg',
           }).catch((err) => console.warn('[DO_PHOTO_SYNC_EDIT]', err));
         }
@@ -912,16 +941,20 @@ export const DeliveryScreen: React.FC = () => {
           text: 'Hapus',
           style: 'destructive',
           onPress: async () => {
-            // Hapus foto dari Cloudflare R2 jika ada (sinkronisasi)
+            // Ronde 3 (D-55/D-37): hapus DO DULU, baru fotonya. Sebelumnya
+            // foto di R2 dihapus duluan — bila hapus DO gagal, DO masih ada
+            // tapi fotonya sudah hilang. URL lengkap dikirim ke deleteImage
+            // (server yang mengekstrak kunci R2-nya); dulu hanya basename
+            // yang dikirim sehingga kunci folder hilang dan file jadi yatim.
+            const res = await deliveryService.deleteDeliveryOrder(id);
+            if (!res.success) {
+              AppToast.error('Gagal', res.error || 'Gagal menghapus Surat Jalan.');
+              return;
+            }
             const doItem = deliveryOrders.find((d) => d.id === id);
-            // WS-3 (paket ke-5): dulu hanya jalan kalau notes terisi — DO yang
-            // fotonya hanya di kolom proofImage (tanpa marker di notes) tidak
-            // pernah dibersihkan dari R2, padahal konfirmasi hapus menjanjikan
-            // semua foto bukti dihapus.
             if (doItem && (doItem.notes || doItem.proofImage)) {
               const proofMatch = doItem.notes?.match(/\[BUKTI_KIRIM\]:\s*([^\s\]\n]+)/);
               const fotoMatch = doItem.notes?.match(/\[FOTO_LOKASI\]:\s*([^\s\]\n]+)/);
-              // Hapus semua foto terkait dari Cloudflare
               const urlsToDelete: string[] = [];
               if (proofMatch?.[1]) urlsToDelete.push(proofMatch[1]);
               if (fotoMatch?.[1]) urlsToDelete.push(fotoMatch[1]);
@@ -929,29 +962,22 @@ export const DeliveryScreen: React.FC = () => {
                 urlsToDelete.push(doItem.proofImage);
               }
 
+              let failedPhotos = 0;
               for (const imgUrl of urlsToDelete) {
-                try {
-                  // Ekstrak filename dari URL
-                  const filename = imgUrl.split('/').pop();
-                  if (filename) {
-                    await uploadService.deleteImage(filename);
-                  }
-                } catch (e) {
-                  // Non-blocking: lanjut hapus DO meski foto gagal dihapus
-                  console.warn('[DELIVERY] Gagal hapus foto dari Cloudflare:', e);
+                const delRes = await uploadService.deleteImage(imgUrl);
+                if (!delRes.success) {
+                  failedPhotos++;
+                  console.warn('[DELIVERY] Gagal hapus foto dari Cloudflare:', imgUrl, delRes.error);
                 }
               }
+              if (failedPhotos > 0) {
+                AppToast.error('Foto Belum Terhapus', `${failedPhotos} foto bukti gagal dihapus dari server dan mungkin masih tersimpan. Hapus manual dari halaman Penyimpanan.`);
+              }
             }
-
-            const res = await deliveryService.deleteDeliveryOrder(id);
-            if (res.success) {
-              AppToast.success('Sukses', 'Surat Jalan berhasil dihapus.');
-              setShowDetailsModal(false);
-              setSelectedDO(null);
-              loadData();
-            } else {
-              AppToast.error('Gagal', res.error || 'Gagal menghapus Surat Jalan.');
-            }
+            AppToast.success('Sukses', 'Surat Jalan berhasil dihapus.');
+            setShowDetailsModal(false);
+            setSelectedDO(null);
+            loadData();
           },
         },
       ]
@@ -1664,6 +1690,12 @@ export const DeliveryScreen: React.FC = () => {
                     title="Ubah Status Pengiriman"
                     onPress={() => {
                       setNewStatus(selectedDO.status);
+                      // Ronde 3 (D-54): reset isi modal tiap kali dibuka —
+                      // sebelumnya nama penerima + foto bukti DO sebelumnya
+                      // bocor ke DO berikutnya.
+                      setReceivedBy(selectedDO.receivedBy || '');
+                      setDeliveryProofUrl(null);
+                      setDeliveryProofSizeBytes(null);
                       setShowStatusModal(true);
                     }}
                     variant="primary"
@@ -1751,7 +1783,7 @@ export const DeliveryScreen: React.FC = () => {
                   label="Foto Bukti Kiriman / Barang Sampai"
                   sublabel="Foto barang di lokasi atau tanda tangan nota (Kamera langsung)"
                   imageUrl={deliveryProofUrl}
-                  onImageUploaded={setDeliveryProofUrl}
+                  onImageUploaded={(url, meta) => { setDeliveryProofUrl(url); setDeliveryProofSizeBytes(meta?.sizeBytes ?? null); }}
                   folder="proofs_delivery"
                 />
               </>
@@ -2436,7 +2468,7 @@ export const DeliveryScreen: React.FC = () => {
                   label="Foto Bukti Pengiriman"
                   sublabel="Unggah atau ganti foto bukti muat barang / pengiriman"
                   imageUrl={editProofImage}
-                  onImageUploaded={setEditProofImage}
+                  onImageUploaded={(url, meta) => { setEditProofImage(url); setEditProofSizeBytes(meta?.sizeBytes ?? null); }}
                   folder="proofs_delivery"
                 />
               </GlassCard>

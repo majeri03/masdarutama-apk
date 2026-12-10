@@ -1,13 +1,42 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { View, StyleSheet, TouchableOpacity, Text, Animated, PanResponder, Dimensions, Modal } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { Colors, Shadow, FontSize, FontWeight } from '../../constants/theme';
 import { navigationRef } from '../../utils/navigation';
+import {
+  isFloatingShortcutHidden,
+  setFloatingShortcutHidden,
+  subscribeFloatingShortcutVisibility,
+} from '../../utils/floatingShortcut';
 
 const { width, height } = Dimensions.get('window');
 
 export const FloatingShortcut: React.FC = () => {
   const [expanded, setExpanded] = useState(false);
+  // Ronde 3 (UI-149): FAB bisa disembunyikan (menu "Sembunyikan") dan
+  // dimunculkan lagi dari Pengaturan. Status bertahan sesudah restart.
+  const [hidden, setHidden] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    isFloatingShortcutHidden().then((v) => {
+      if (alive) setHidden(v);
+    });
+    const unsub = subscribeFloatingShortcutVisibility(() => {
+      isFloatingShortcutHidden().then((v) => {
+        if (alive) setHidden(v);
+      });
+    });
+    return () => {
+      alive = false;
+      unsub();
+    };
+  }, []);
+
+  const handleHide = async () => {
+    setExpanded(false);
+    await setFloatingShortcutHidden(true);
+  };
   
   // Posisi tombol
   const pan = useRef(new Animated.ValueXY({ x: width - 70, y: height / 2 })).current;
@@ -53,6 +82,8 @@ export const FloatingShortcut: React.FC = () => {
   ).current;
 
   const toggleExpand = () => setExpanded(!expanded);
+
+  if (hidden) return null;
 
   // WS-4 (27 Nov 2026): 'POS', 'Products' & 'History' adalah TAB di dalam
   // MainTabNavigator — navigate('POS') langsung dari navigationRef (root
@@ -124,6 +155,15 @@ export const FloatingShortcut: React.FC = () => {
               <TouchableOpacity style={styles.menuItem} onPress={() => navigateTo('Delivery')} accessible accessibilityRole="button" accessibilityLabel="Surat Jalan">
                 <View style={styles.iconCircle}><Ionicons name="paper-plane" size={24} color="#fff" /></View>
                 <Text style={styles.menuText}>Surat Jalan</Text>
+              </TouchableOpacity>
+            </View>
+
+            {/* Row 3 — Ronde 3 (UI-149): sembunyikan FAB bila menutupi
+                tombol; munculkan lagi dari Pengaturan > Lainnya. */}
+            <View style={styles.menuRow}>
+              <TouchableOpacity style={styles.menuItem} onPress={handleHide} accessible accessibilityRole="button" accessibilityLabel="Sembunyikan tombol pintas">
+                <View style={[styles.iconCircle, { backgroundColor: Colors.textTertiary }]}><Ionicons name="eye-off" size={24} color="#fff" /></View>
+                <Text style={styles.menuText}>Sembunyikan</Text>
               </TouchableOpacity>
             </View>
           </View>

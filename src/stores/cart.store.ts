@@ -34,10 +34,18 @@ interface CartState {
   updateQuantity: (cartItemId: string, quantity: number) => void;
   updateItemDiscount: (cartItemId: string, discount: number) => void;
   updateItemUnit: (cartItemId: string, unitId: string) => void;
+  // Ronde 3 (M-05): harga master bisa berubah sesudah barang masuk
+  // keranjang — server menghitung ulang dari harga master, jadi harga
+  // keranjang harus bisa disinkronkan sebelum checkout.
+  updateItemPrice: (cartItemId: string, unitPrice: number) => void;
   setCustomer: (customerId: string | null) => void;
   setDiscount: (discount: number) => void;
   setNotes: (notes: string) => void;
   clearCart: () => void;
+  // Ronde 3 (S-L01/M-09): bersihkan SEMUA keranjang saat logout —
+  // aktif + yang di-hold. clearCart() saja mempertahankan held cart,
+  // jadi pengguna berikutnya bisa melihat keranjang kasir sebelumnya.
+  clearAllCarts: () => void;
   getCalculation: () => CartCalculation;
   holdCart: () => void;
   resumeCart: (heldCartId: string) => void;
@@ -111,7 +119,10 @@ export const useCartStore = create<CartState>()(
   },
 
   updateQuantity: (cartItemId: string, quantity: number) => {
-    if (quantity < 1) return;
+    // Ronde 3 (M-18): tolak NaN/pecahan di store — server hanya menerima
+    // qty bilangan bulat (zod int), jadi qty pecahan pasti gagal di
+    // checkout dengan pesan generik. UI juga menolaknya dengan pesan.
+    if (!Number.isFinite(quantity) || quantity < 1 || !Number.isInteger(quantity)) return;
     set({
       items: get().items.map((item) => {
         if (item.id !== cartItemId) return item;
@@ -159,6 +170,26 @@ export const useCartStore = create<CartState>()(
     });
   },
 
+  // Ronde 3 (M-05): sinkronkan harga item ke harga master terbaru.
+  // Diskon ikut dibatasi supaya subtotal tidak negatif; harga tidak
+  // valid (NaN/negatif) ditolak diam-diam.
+  updateItemPrice: (cartItemId: string, unitPrice: number) => {
+    if (!Number.isFinite(unitPrice) || unitPrice < 0) return;
+    set({
+      items: get().items.map((item) => {
+        if (item.id !== cartItemId) return item;
+        const discount = Math.min(item.discount, item.quantity * unitPrice);
+        return {
+          ...item,
+          unitPrice,
+          originalPrice: unitPrice,
+          discount,
+          subtotal: item.quantity * unitPrice - discount,
+        };
+      }),
+    });
+  },
+
   setCustomer: (customerId) => set({ selectedCustomerId: customerId }),
   // QA fix M-30: diskon global (pelanggan) dibatasi 0..(subtotal - diskon item).
   setDiscount: (discount) =>
@@ -179,19 +210,33 @@ export const useCartStore = create<CartState>()(
       tax: 0,
     }),
 
+  clearAllCarts: () =>
+    set({
+      items: [],
+      selectedCustomerId: null,
+      discount: 0,
+      notes: '',
+      tax: 0,
+      heldCarts: [],
+    }),
+
   getCalculation: () => {
     const state = get();
-    const subtotal = state.items.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0);
-    const itemDiscount = state.items.reduce((sum, item) => sum + item.discount, 0);
-    const totalDiscount = itemDiscount + state.discount;
-    const tax = state.tax;
+    // Ronde 3 (M-13): bulatkan ke Rupiah bulat — server membulatkan
+    // diskon/pajak/grand total, dan data lama yang ter-persist bisa
+    // membawa pecahan; tanpa ini tampil vs tersimpan bisa selisih Rp 1.
+    const round = (n: number) => (Number.isFinite(n) ? Math.round(n) : 0);
+    const subtotal = round(state.items.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0));
+    const itemDiscount = round(state.items.reduce((sum, item) => sum + item.discount, 0));
+    const totalDiscount = round(itemDiscount + state.discount);
+    const tax = round(state.tax);
     const grandTotal = subtotal - totalDiscount + tax;
 
     return {
       subtotal,
       itemDiscount,
       totalDiscount,
-      customerDiscount: state.discount,
+      customerDiscount: round(state.discount),
       tax,
       grandTotal: Math.max(0, grandTotal),
     };

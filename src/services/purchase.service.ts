@@ -1,6 +1,7 @@
 import api from './api';
 import { API_ENDPOINTS } from '../constants/api';
 import type { ApiResponse } from '../types';
+import { getCompletedResponse, rememberCompletedResponse } from '../utils/idempotency';
 
 export interface PurchaseItemPayload {
   productId: string;
@@ -20,6 +21,10 @@ export interface CreatePurchasePayload {
   paymentMethod?: string;
   notes?: string;
   items: PurchaseItemPayload[];
+  // Ronde 3 (M-08): server web MENEGAKKAN idempotency untuk
+  // /api/purchases (bot-idempotency) — APK sebelumnya tidak pernah
+  // mengirim kunci, jadi PO bisa dobel saat retry/timeout.
+  idempotencyKey?: string;
 }
 
 export const purchaseService = {
@@ -76,7 +81,21 @@ export const purchaseService = {
 
   async createPurchase(payload: CreatePurchasePayload): Promise<ApiResponse<any>> {
     try {
-      const response = await api.post<ApiResponse<any>>(API_ENDPOINTS.PURCHASES, payload);
+      // Ronde 3 (M-08): kunci yang sama + sudah sukses = kembalikan hasil
+      // tersimpan, jangan kirim PO kedua (retry sesudah timeout).
+      const key = payload.idempotencyKey;
+      if (key) {
+        const cached = getCompletedResponse<ApiResponse<any>>(key);
+        if (cached) return cached;
+      }
+      const response = await api.post<ApiResponse<any>>(
+        API_ENDPOINTS.PURCHASES,
+        payload,
+        key ? { headers: { 'Idempotency-Key': key } } : undefined,
+      );
+      if (key && response.data?.success) {
+        rememberCompletedResponse(key, response.data);
+      }
       return response.data;
     } catch (error: any) {
       return { success: false, error: error.response?.data?.error || 'Gagal membuat Purchase Order' };

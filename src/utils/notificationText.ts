@@ -78,6 +78,10 @@ export function deriveDedupKey(
   if (typeof params.doId === 'string' && params.doId) {
     return `do-${params.doId}-${String(data?.type ?? '')}`;
   }
+  // Ronde 3 (S-N07): utang server (DEBT_DUE) sebelumnya tidak punya
+  // cabang dedup — salinan push dan salinan lokal dari utang yang sama
+  // tampil berdua. Kunci per utang (bukan per jumlah).
+  if (typeof params.debtId === 'string' && params.debtId) return `debt-overdue-${params.debtId}`;
   if (typeof params.productId === 'string' && params.productId) {
     return `low-stock-${params.productId}`;
   }
@@ -102,6 +106,10 @@ export function deriveDedupKey(
     }
     if (typeof bodyParams.productId === 'string' && bodyParams.productId) {
       return `low-stock-${bodyParams.productId}`;
+    }
+    // Ronde 3 (S-N07): cabang utang untuk body JSON mentah juga.
+    if (typeof bodyParams.debtId === 'string' && bodyParams.debtId) {
+      return `debt-overdue-${bodyParams.debtId}`;
     }
   }
   return undefined;
@@ -158,8 +166,31 @@ export function humanizeNotificationBody(
     if (p.productName) return `${p.productName} stoknya rendah. Ketuk untuk melihat produk.`;
     return 'Ada produk yang stoknya rendah. Ketuk untuk melihat produk.';
   }
+  // Ronde 3 (D-10): cabang PEMBAYARAN dicek SEBELUM utang — sebelumnya
+  // `p.customerName` di cabang utang menangkap pembayaran masuk juga,
+  // sehingga pembayaran masuk salah dilabeli "piutang jatuh tempo".
+  if (type === 'PAYMENT_RECEIVED') {
+    const name = p.customerName ?? p.supplierName;
+    const amount = p.amount ?? p.paidAmount ?? p.remainingDebt;
+    const amountStr = typeof amount === 'number' && Number.isFinite(amount)
+      ? ` sebesar Rp ${Math.round(amount).toLocaleString('id-ID')}`
+      : '';
+    if (name) return `${name} — ada pembayaran masuk${amountStr}. Ketuk untuk melihat.`;
+    return 'Ada pembayaran masuk. Ketuk untuk melihat.';
+  }
   if (type === 'DEBT_DUE' || p.customerName) {
-    if (p.customerName) return `${p.customerName} — ada piutang jatuh tempo. Ketuk untuk melihat.`;
+    // Ronde 3 (S-N07): sertakan jumlah + tanggal jatuh tempo bila ada,
+    // jangan hanya nama.
+    if (p.customerName) {
+      const amount = p.remainingDebt ?? p.amount;
+      const amountStr = typeof amount === 'number' && Number.isFinite(amount)
+        ? ` — Rp ${Math.round(amount).toLocaleString('id-ID')}`
+        : '';
+      const dueStr = typeof p.dueDate === 'string' && p.dueDate
+        ? ` (jatuh tempo ${p.dueDate})`
+        : '';
+      return `${p.customerName} — ada piutang jatuh tempo${amountStr}${dueStr}. Ketuk untuk melihat.`;
+    }
   }
   if (type === 'PAYMENT_RECEIVED' || p.customerName || p.supplierName) {
     const name = p.customerName ?? p.supplierName;

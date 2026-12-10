@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
@@ -29,7 +29,9 @@ import { GlassCard, GradientButton, ProofImageUploader } from '../components/ui'
 import type { Product, Category, Customer, CartItem, PaymentMethod, Salesman } from '../types';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { printInvoice, shareInvoicePdf } from '../utils/invoicePdf';
-import { generateIdempotencyKey } from '../utils/idempotency';
+import { getOrCreateIntent, clearIntent, stableFingerprint } from '../utils/intentKey';
+import { parseRupiah, parseQuantity } from '../utils/moneyInput';
+import { mergeUniqueById } from '../utils/list';
 import { AppToast } from '../utils/toast';
 
 export const POSScreen: React.FC = () => {
@@ -43,6 +45,7 @@ export const POSScreen: React.FC = () => {
     updateQuantity,
     updateItemDiscount,
     updateItemUnit,
+    updateItemPrice,
     setCustomer,
     setDiscount,
     setNotes,
@@ -79,10 +82,10 @@ export const POSScreen: React.FC = () => {
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('CASH');
   const [paidAmount, setPaidAmount] = useState('');
   const [processingCheckout, setProcessingCheckout] = useState(false);
-  // APK-LOG-01: satu kunci per niat checkout — dibuat sekali, dipakai
-  // ulang bila submit diulang sesudah gagal/timeout, dibersihkan hanya
-  // setelah sukses (transaksi berikutnya wajib kunci baru).
-  const checkoutKeyRef = useRef<string | null>(null);
+  // Ronde 3 (LOG-B/M-03/M-04): kunci niat checkout kini dipersist via
+  // `intentKey` (AsyncStorage), bukan useRef — retry sesudah app
+  // ditutup memakai kunci yang sama, dan kunci berganti bila isi
+  // keranjang berubah. Lihat `handleCheckoutSubmit`.
   const [paymentProofUrl, setPaymentProofUrl] = useState<string | null>(null);
 
   // Unit Selection Modal for adding item
@@ -109,6 +112,25 @@ export const POSScreen: React.FC = () => {
   // setelah checkout. Selama detail belum kembali, tombol cetak/bagikan
   // dimatikan supaya struk tidak tercetak kosong.
   const [isSaleDetailLoading, setIsSaleDetailLoading] = useState(false);
+  // Ronde 3 (M-11): bila ambil detail gagal, tampilkan tombol muat ulang
+  // supaya cetak/bagikan tidak mati permanen.
+  const [saleDetailError, setSaleDetailError] = useState(false);
+
+  // Ambil detail lengkap penjualan untuk cetak struk. Dipakai sesudah
+  // checkout sukses dan oleh tombol "Muat Ulang Detail" bila gagal.
+  const loadSaleDetail = (saleId: string) => {
+    setIsSaleDetailLoading(true);
+    setSaleDetailError(false);
+    salesService.getSaleById(saleId).then((detailRes) => {
+      if (detailRes.success && detailRes.data) {
+        setCreatedSale(detailRes.data);
+      } else {
+        setSaleDetailError(true);
+      }
+    }).catch(() => {
+      setSaleDetailError(true);
+    }).finally(() => setIsSaleDetailLoading(false));
+  };
 
   const navigation = useNavigation<any>();
 
@@ -222,7 +244,7 @@ export const POSScreen: React.FC = () => {
         if (resetList || pageNum === 1) {
           setProducts(fetchedProducts);
         } else {
-          setProducts((prev) => [...prev, ...fetchedProducts]);
+          setProducts((prev) => mergeUniqueById(prev, fetchedProducts));
         }
         if (res.data.pagination) {
           setTotalPages(res.data.pagination.totalPages || 1);
@@ -362,14 +384,61 @@ export const POSScreen: React.FC = () => {
     }
   };
 
+  // Ronde 3 (M-05): sebelum checkout, cocokkan harga & stok keranjang
+  // dengan data master terbaru. Server menghitung ulang dari harga
+  // master dan menolak stok kurang — tanpa cek ini, kasir baru tahu
+  // setelah uang tunai diserahkan ("uang pas" versi APK ditolak server).
+  // Kembalikan false bila submit harus dibatalkan (pesan sudah tampil).
+  // Best-effort: produk yang gagal dimuat dilewati (server penegak akhir).
+  const revalidateCartBeforeCheckout = async (): Promise<boolean> => {
+    let priceChanged = false;
+    for (const item of items) {
+      try {
+        const res = await productService.getProductById(item.productId);
+        if (!res.success || !res.data) continue;
+        const unit = res.data.productUnits?.find((pu: any) => pu.id === item.productUnitId);
+        if (unit && unit.sellPrice !== item.unitPrice) {
+          updateItemPrice(item.id, unit.sellPrice);
+          priceChanged = true;
+        }
+        if (typeof res.data.currentStock === 'number' && item.quantity > res.data.currentStock) {
+          AppToast.error(
+            'Stok Kurang',
+            `Stok ${item.productName} tinggal ${res.data.currentStock}, keranjang minta ${item.quantity}. Kurangi dulu.`,
+          );
+          return false;
+        }
+      } catch {
+        // Lewati — server yang memutuskan saat checkout.
+      }
+    }
+    if (priceChanged) {
+      AppToast.info(
+        'Harga Berubah',
+        'Harga beberapa produk berubah. Total sudah diperbarui — periksa lagi sebelum bayar.',
+      );
+      return false;
+    }
+    return true;
+  };
+
   const handleCheckoutSubmit = async () => {
+    // Ronde 3 (M-12): guard di fungsi, bukan hanya prop disabled — dua
+    // ketukan cepat sebelum re-render tidak boleh menjalankan handler 2x.
+    if (processingCheckout) return;
     // APK-LOW-08: jangan kirim checkout dengan keranjang kosong —
     // server harus menolak, tapi klien tidak boleh mengirimnya.
     if (items.length === 0) {
       AppToast.info('Perhatian', 'Keranjang masih kosong. Tambahkan produk terlebih dahulu.');
       return;
     }
-    const payNum = Number(paidAmount || 0);
+    // Ronde 3 (LOG-C/M-02): jumlah bayar/DP diparse sebagai Rupiah id-ID.
+    // "100.000" = Rp 100.000 (bukan Rp 100); "abc" ditolak; pecahan ditolak.
+    const payNum = paidAmount.trim() === '' ? 0 : parseRupiah(paidAmount);
+    if (payNum === null) {
+      AppToast.info('Perhatian', 'Jumlah bayar tidak valid. Masukkan angka Rupiah bulat (mis. 100000).');
+      return;
+    }
     if (paymentMethod === 'CASH' && payNum < calculation.grandTotal) {
       AppToast.info('Perhatian', 'Jumlah bayar kurang dari total belanja.');
       return;
@@ -412,10 +481,10 @@ export const POSScreen: React.FC = () => {
 
     setProcessingCheckout(true);
     try {
-      if (!checkoutKeyRef.current) {
-        checkoutKeyRef.current = generateIdempotencyKey();
-      }
-      const payload: CheckoutPayload = {
+      // Ronde 3 (M-05): cocokkan harga & stok dulu; batalkan submit bila
+      // harga berubah (kasir periksa total baru) atau stok kurang.
+      if (!(await revalidateCartBeforeCheckout())) return;
+      const payloadCore = {
         customerId: selectedCustomerId,
         // Salesman yang menangani transaksi ini (PKG-D #5) — dicatat
         // internal saja, TIDAK PERNAH dicetak di invoice/struk.
@@ -441,12 +510,19 @@ export const POSScreen: React.FC = () => {
         notes: paymentProofUrl
           ? (notes ? `${notes}\n[BUKTI_TF]: ${paymentProofUrl}` : `[BUKTI_TF]: ${paymentProofUrl}`)
           : (notes || undefined),
-        idempotencyKey: checkoutKeyRef.current,
+      };
+      // Ronde 3 (LOG-B/M-03/M-04): kunci niat dipersist + fingerprint isi.
+      // Retry niat yang sama memakai kunci yang sama (server me-replay);
+      // isi berubah -> kunci baru (tidak lagi 409 macet).
+      const intent = await getOrCreateIntent('checkout', stableFingerprint(payloadCore));
+      const payload: CheckoutPayload = {
+        ...payloadCore,
+        idempotencyKey: intent.key,
       };
 
       const res = await salesService.checkout(payload);
       if (res.success && res.data) {
-        checkoutKeyRef.current = null;
+        await clearIntent('checkout');
         // "Secepat kilat": Segera kosongkan keranjang dan buka modal sukses
         clearCart();
         setPaidAmount('');
@@ -457,12 +533,7 @@ export const POSScreen: React.FC = () => {
         setCreatedSale(res.data); // Set data awal dulu biar langsung muncul
 
         // Ambil detail lengkap untuk cetak struk secara background
-        setIsSaleDetailLoading(true);
-        salesService.getSaleById(res.data.id).then((detailRes) => {
-          if (detailRes.success && detailRes.data) {
-            setCreatedSale(detailRes.data);
-          }
-        }).catch(() => {}).finally(() => setIsSaleDetailLoading(false));
+        loadSaleDetail(res.data.id);
 
         // Refresh stock secara background tanpa memblokir UI
         loadProducts();
@@ -1068,12 +1139,17 @@ export const POSScreen: React.FC = () => {
                       value={String(item.quantity)}
                       accessibilityLabel={`Jumlah ${item.productName}`}
                       onChangeText={(val) => {
-                        const num = parseInt(val.replace(/[^0-9]/g, ''), 10);
-                        if (!isNaN(num)) {
-                          updateQuantity(item.id, num);
-                        } else if (val === '') {
-                          updateQuantity(item.id, 0);
+                        // Ronde 3 (M-01): JANGAN parseInt setelah membuang
+                        // titik — "1.5" jadi 15. Pakai parser id-ID; pecahan
+                        // ditolak (server hanya terima qty bulat) dengan pesan.
+                        if (val === '') return;
+                        const num = parseQuantity(val);
+                        if (num === null) return;
+                        if (!Number.isInteger(num)) {
+                          AppToast.info('Perhatian', 'Kuantitas harus bilangan bulat (mis. 1, bukan 1,5).');
+                          return;
                         }
+                        updateQuantity(item.id, num);
                       }}
                       onBlur={() => {
                         if (!item.quantity || item.quantity <= 0) {
@@ -1119,7 +1195,16 @@ export const POSScreen: React.FC = () => {
                     placeholder="0"
                     placeholderTextColor={Colors.textTertiary}
                     value={item.discount > 0 ? String(item.discount) : ''}
-                    onChangeText={(val) => updateItemDiscount(item.id, Number(val || 0))}
+                    onChangeText={(val) => {
+                      // Ronde 3 (M-02): "100.000" = Rp 100.000, bukan Rp 100.
+                      if (val === '') {
+                        updateItemDiscount(item.id, 0);
+                        return;
+                      }
+                      const n = parseRupiah(val);
+                      if (n === null) return;
+                      updateItemDiscount(item.id, n);
+                    }}
                   />
                 </View>
 
@@ -1150,7 +1235,16 @@ export const POSScreen: React.FC = () => {
                 placeholder="0"
                 placeholderTextColor={Colors.textTertiary}
                 value={String(discount || '')}
-                onChangeText={(text) => setDiscount(Number(text || 0))}
+                onChangeText={(text) => {
+                  // Ronde 3 (M-02): "100.000" = Rp 100.000, bukan Rp 100.
+                  if (text === '') {
+                    setDiscount(0);
+                    return;
+                  }
+                  const n = parseRupiah(text);
+                  if (n === null) return;
+                  setDiscount(n);
+                }}
               />
             </View>
             <View style={[styles.calcRow, styles.grandTotalRow]}>
@@ -1288,11 +1382,11 @@ export const POSScreen: React.FC = () => {
                 </View>
 
                 {/* Change Calculation */}
-                {Number(paidAmount) >= calculation.grandTotal && (
+                {(parseRupiah(paidAmount) ?? 0) >= calculation.grandTotal && (
                   <View style={styles.changeCard}>
                     <Text style={styles.changeLabel}>Uang Kembalian</Text>
                     <Text style={styles.changeValue}>
-                      Rp {(Number(paidAmount) - calculation.grandTotal).toLocaleString('id-ID')}
+                      Rp {((parseRupiah(paidAmount) ?? 0) - calculation.grandTotal).toLocaleString('id-ID')}
                     </Text>
                   </View>
                 )}
@@ -1333,7 +1427,7 @@ export const POSScreen: React.FC = () => {
                 <View style={styles.changeCard}>
                   <Text style={styles.changeLabel}>Sisa Piutang (Utang Pelanggan)</Text>
                   <Text style={[styles.changeValue, { color: Colors.error }]}>
-                    Rp {Math.max(0, calculation.grandTotal - Number(paidAmount)).toLocaleString('id-ID')}
+                    Rp {Math.max(0, calculation.grandTotal - (parseRupiah(paidAmount) ?? 0)).toLocaleString('id-ID')}
                   </Text>
                 </View>
               </View>
@@ -1460,6 +1554,17 @@ export const POSScreen: React.FC = () => {
             )}
 
             <View style={{ marginTop: Spacing.xl, gap: Spacing.md, width: '100%' }}>
+              {/* Ronde 3 (M-11): bila detail gagal dimuat, tombol cetak/
+                  bagikan mati — beri tombol muat ulang supaya tidak buntu. */}
+              {saleDetailError && !(createdSale?.saleItems?.length) && (
+                <GradientButton
+                  title="Muat Ulang Detail Struk"
+                  onPress={() => createdSale && loadSaleDetail(createdSale.id)}
+                  variant="primary"
+                  fullWidth
+                  icon={<Ionicons name="refresh-outline" size={20} color="#FFFFFF" />}
+                />
+              )}
               <GradientButton
                 title={isSaleDetailLoading ? 'Memuat Detail Struk...' : 'Cetak Struk / PDF'}
                 onPress={() => createdSale && printInvoice(createdSale)}

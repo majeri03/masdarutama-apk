@@ -16,14 +16,17 @@
  *    hilang di jaringan), kembalikan hasil tersimpan tanpa request
  *    jaringan kedua.
  *
- * BATASAN (dicatat di fix-log): server web SAAT INI mengabaikan kunci
- * ini untuk route /api/sales, /api/debts/payments, /api/stocks —
- * createSaleSchema (zod non-strict) membuang field tak dikenal, dan
- * lib idempotency backend hanya dipakai route /api/bot/*. Dedupe
- * server tetap Open sampai backend membaca header ini di ketiga route
- * tersebut. Pengiriman header/body ini tidak merusak apa pun (field
- * tak dikenal dibuang server, bukan ditolak — diverifikasi dari kode
- * web 7 Des 2026).
+ * BATASAN LAMA (sudah tidak berlaku sejak ronde 2 web, P2 — dikoreksi
+ * ronde 3): server web KINI membaca kunci ini untuk route /api/sales,
+ * /api/debts/payments, dan /api/stocks (dedupe + replay dari hash
+ * request). Komentar lama yang menyebut server mengabaikannya sudah
+ * dihapus supaya tidak menyesatkan audit berikutnya. Pengecualian:
+ * /api/purchases belum punya dedupe server (lihat M-08).
+ *
+ * CATATAN PENTING: kunci + cache replay di sini hanya hidup di memori.
+ * Retry sesudah app ditutup memakai kunci BARU (lihat `intentKey.ts` —
+ * kunci niat yang dipersist) — pemanggil alur tulis WAJIB memakai
+ * `getOrCreateIntent` supaya retry lintas restart memakai kunci sama.
  */
 
 const completed = new Map<string, unknown>();

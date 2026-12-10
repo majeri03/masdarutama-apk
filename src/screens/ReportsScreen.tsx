@@ -20,6 +20,17 @@ import type { Sale, FinancialReport } from '../types';
 import { acquirePrintLock, releasePrintLock } from '../utils/printLock';
 import { toLocalDateString } from '../utils/dates';
 import { formatDate, formatDateTime, getPaymentMethodLabel } from '../utils/formatters';
+import { AppToast } from '../utils/toast';
+
+// Ronde 3 (D-52): escape teks ke HTML laporan — nama pelanggan / nomor
+// invoice bisa berisi `<`, `&`, dsb. yang merusak layout PDF.
+const escapeHtml = (value: string | number | null | undefined): string =>
+  String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 
 export const ReportsScreen: React.FC = () => {
   const navigation = useNavigation<any>();
@@ -74,10 +85,14 @@ export const ReportsScreen: React.FC = () => {
       // If yearly, send dateFrom and dateTo for the current year
       // This is efficient and automatic for the next year
       if (activePeriod === 'yearly') {
+        // Ronde 3 (D-49): batas tahun HARUS tanggal lokal (YYYY-MM-DD),
+        // bukan toISOString() (UTC). 1 Jan 00:00 WITA = 31 Des 16:00 UTC
+        // — dengan ISO, transaksi 1 Jan 00:00–07:59 WITA hilang dari
+        // laporan tahunan. Sama seperti periode lain di atas.
         const currentYear = new Date().getFullYear();
         params = {
-          dateFrom: new Date(currentYear, 0, 1).toISOString(),
-          dateTo: new Date(currentYear, 11, 31, 23, 59, 59, 999).toISOString(),
+          dateFrom: toLocalDateString(new Date(currentYear, 0, 1)),
+          dateTo: toLocalDateString(new Date(currentYear, 11, 31)),
         };
       }
 
@@ -154,10 +169,10 @@ export const ReportsScreen: React.FC = () => {
       const dateStr = formatDateTime(sale.createdAt);
       rowsHtml += `
         <tr>
-          <td>${sale.invoiceNumber}</td>
-          <td>${dateStr}</td>
-          <td>${sale.customer?.name || 'Customer Umum'}</td>
-          <td>${getPaymentMethodLabel(sale.paymentMethod)}</td>
+          <td>${escapeHtml(sale.invoiceNumber)}</td>
+          <td>${escapeHtml(dateStr)}</td>
+          <td>${escapeHtml(sale.customer?.name || 'Customer Umum')}</td>
+          <td>${escapeHtml(getPaymentMethodLabel(sale.paymentMethod))}</td>
           <td class="text-right">Rp ${sale.grandTotal.toLocaleString('id-ID')}</td>
         </tr>
       `;
@@ -251,6 +266,7 @@ export const ReportsScreen: React.FC = () => {
       await Print.printAsync({ html });
     } catch (error) {
       console.warn('[PRINT_REPORT_ERROR]', error);
+      AppToast.error('Gagal', 'Gagal mencetak laporan. Periksa printer / koneksi, lalu coba lagi.');
     } finally {
       setIsPrinting(false);
       releasePrintLock();
@@ -271,6 +287,7 @@ export const ReportsScreen: React.FC = () => {
       });
     } catch (error) {
       console.warn('[SHARE_REPORT_ERROR]', error);
+      AppToast.error('Gagal', 'Gagal membagikan laporan PDF. Coba lagi.');
     } finally {
       setIsSharing(false);
       releasePrintLock();
@@ -352,6 +369,17 @@ export const ReportsScreen: React.FC = () => {
           )}
         </TouchableOpacity>
       </View>
+
+      {/* Ronde 3 (F-08/D-50): muat ulang gagal SEMENTARA data lama masih
+          tampil — beri tahu supaya angka lama tidak dibaca sebagai angka
+          periode baru. */}
+      {loadError && (financials || recentSales.length > 0) ? (
+        <View style={[styles.errorBox, { paddingVertical: 12, marginBottom: Spacing.md }]}>
+          <Text style={styles.errorDesc}>
+            Data di bawah mungkin tidak terbaru — gagal memuat ulang. Tarik ke bawah untuk mencoba lagi.
+          </Text>
+        </View>
+      ) : null}
 
       {/* UI fix 9 Des 2026: kalau laporan gagal dimuat dan belum ada data
           sama sekali, tampilkan pesan gagal + "Coba Lagi" — bukan angka

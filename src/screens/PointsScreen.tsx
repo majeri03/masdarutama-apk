@@ -48,6 +48,7 @@ import { masterService } from '../services/master.service';
 import type { Customer } from '../types';
 import { useAuthStore } from '../stores/auth.store';
 import { AppToast } from '../utils/toast';
+import { parseQuantity } from '../utils/moneyInput';
 
 // Aksen visual WS-8 — merah gelap, sama dengan halaman web.
 const ACCENT = '#7F1D1D';
@@ -145,8 +146,13 @@ export const PointsScreen: React.FC = () => {
   const onRefresh = () => loadData(true);
 
   const handleSaveSettings = async () => {
-    const rate = parseInt(pointsRate, 10);
-    if (!Number.isInteger(rate) || rate < 1) {
+    // Ronde 3 (M-12): guard di fungsi, bukan hanya prop disabled —
+    // dua ketukan cepat sebelum re-render tidak boleh menjalankan
+    // handler 2x (bisa bikin data master ganda).
+    if (savingSettings) return;
+    // Ronde 3 (F-13): parseInt memotong diam-diam — "1000.9" jadi 1000.
+    const rate = parseQuantity(pointsRate);
+    if (rate === null || !Number.isInteger(rate) || rate < 1) {
       AppToast.error('Gagal', 'Nilai Rp per poin harus bilangan bulat minimal Rp 1');
       return;
     }
@@ -172,8 +178,10 @@ export const PointsScreen: React.FC = () => {
   };
 
   const handleAdjust = (customer: Customer, sign: 1 | -1) => {
-    const amount = parseInt(adjustInputs[customer.id] || '', 10);
-    if (!amount || amount <= 0) {
+    // Ronde 3 (F-13): parseInt memotong diam-diam — "10.9" jadi 10 dan
+    // "10abc" jadi 10. Poin harus bilangan bulat yang ditulis utuh.
+    const amount = parseQuantity(adjustInputs[customer.id] || '');
+    if (amount === null || !Number.isInteger(amount) || amount <= 0) {
       AppToast.info('Perhatian', 'Masukkan jumlah poin lebih dari 0');
       return;
     }

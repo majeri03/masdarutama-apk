@@ -97,10 +97,24 @@ export const buildMapHtml = (vehicles: FleetVehicleLike[], centerLat = -5.134, c
       zoomControl: true,
     });
 
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    var tileErrors = 0;
+    var tileLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
       attribution: '© OpenStreetMap contributors',
       maxZoom: 19,
-    }).addTo(map);
+    });
+    tileLayer.addTo(map);
+    // Ronde 3 (D-25): tile gagal (offline / server tile mati) dulu
+    // diam — peta abu-abu tanpa penjelasan. Setelah 3 tile gagal,
+    // tampilkan pesan di dalam peta.
+    tileLayer.on('tileerror', function() {
+      tileErrors++;
+      if (tileErrors === 3) {
+        var el = document.createElement('div');
+        el.style.cssText = 'position:absolute;top:12px;left:50%;transform:translateX(-50%);z-index:1000;background:#FEF2F2;color:#991B1B;border:1px solid #FECACA;padding:8px 12px;border-radius:8px;font:12px system-ui;box-shadow:0 2px 8px rgba(0,0,0,.15);';
+        el.textContent = 'Tile peta gagal dimuat — periksa koneksi internet.';
+        document.body.appendChild(el);
+      }
+    });
 
     var vehicles = ${vehiclesJson};
     var markers = {};

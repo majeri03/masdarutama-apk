@@ -101,7 +101,7 @@ const STATUS_LABELS: Record<string, string> = {
   RECEIVED: 'Diterima',
   PENDING: 'Menunggu',
   IN_TRANSIT: 'Dalam Perjalanan',
-  PARTIAL: 'Sebagian',
+  PARTIAL: 'Dicicil',
   UNPAID: 'Belum Bayar',
   OVERDUE: 'Jatuh Tempo',
   CANCELLED: 'Dibatalkan',
@@ -234,6 +234,30 @@ export const StatCard: React.FC<StatCardProps> = ({
     )}
   </View>
 );
+
+/**
+ * Ronde 3 (UI-150): pesan error inline di bawah field — pola UI-143
+ * (FleetTracking). Error validasi tidak boleh hanya toast (jauh dari
+ * field yang salah). Pakai komponen ini di semua form; bila `message`
+ * kosong, tidak merender apa pun (layout tidak bergeser).
+ */
+export const FieldError: React.FC<{ message?: string }> = ({ message }) => {
+  if (!message) return null;
+  return (
+    <Text style={fieldErrorStyles.text} accessibilityRole="text" accessibilityLiveRegion="polite">
+      {message}
+    </Text>
+  );
+};
+
+const fieldErrorStyles = StyleSheet.create({
+  text: {
+    fontSize: 11,
+    color: Colors.error,
+    marginTop: 4,
+    marginBottom: 2,
+  },
+});
 
 const statStyles = StyleSheet.create({
   card: {

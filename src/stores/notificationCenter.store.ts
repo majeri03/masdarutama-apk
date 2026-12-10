@@ -25,7 +25,7 @@ interface NotificationCenterState {
   isLoading: boolean;
   lastNotificationTimestamp: number;
   triggerRefresh: () => void;
-  addNotification: (notification: Omit<AppNotification, 'id' | 'date' | 'isRead'> & { id?: string; date?: string }) => void;
+  addNotification: (notification: Omit<AppNotification, 'id' | 'date' | 'isRead'> & { id?: string; date?: string }) => string | undefined;
   markAsRead: (id: string) => void;
   markAllAsRead: () => void;
   /** Hapus SATU notifikasi (lokal + server). Return false kalau server gagal (item dikembalikan). */
@@ -33,7 +33,10 @@ interface NotificationCenterState {
   clearReadNotifications: () => Promise<void>;
   clearAll: () => Promise<void>;
   cleanupOldNotifications: () => void;
-  fetchRemoteNotifications: () => Promise<void>;
+  /** Ambil notifikasi server. Kembalikan true bila sukses, false bila
+      gagal — layar memakai ini untuk banner error (ronde 3, D-08:
+      fungsi lama menelan gagal dan layar tidak pernah tahu). */
+  fetchRemoteNotifications: () => Promise<boolean>;
 }
 
 /**
@@ -75,24 +78,36 @@ export const useNotificationCenterStore = create<NotificationCenterState>()(
       // JSON dari kejadian yang sama. dedupKey juga diturunkan dari
       // params.saleId/doId/productId, karena baris server tidak membawa
       // kolom dedupKey (belum ada di tabel Notification backend).
+      // Ronde 3 (D-15): kembalikan ID supaya pengetuk bisa menandai
+      // dibaca walau push tanpa ID server — ID lokal berawalan
+      // "local-" agar markAsRead tidak mengirim PATCH palsu ke server.
       addNotification: (notif) => {
         const state = get();
         const data = normalizeNotificationData(notif.data);
         const title = notif.title || 'Notifikasi Baru';
         const body = humanizeNotificationBody(notif.body, data);
         const dedupKey = deriveDedupKey(data, notif.dedupKey, notif.body);
-        const id = notif.id ?? Date.now().toString() + Math.random().toString(36).substring(2, 9);
-        if (state.notifications.some((n) => n.id === id)) return;
-        if (dedupKey && state.notifications.some((n) => n.dedupKey === dedupKey)) return;
+        const id = notif.id ?? `local-${Date.now().toString(36)}-${Math.random().toString(36).substring(2, 9)}`;
+        if (state.notifications.some((n) => n.id === id)) return id;
+        const existingByDedup = dedupKey
+          ? state.notifications.find((n) => n.dedupKey === dedupKey)
+          : undefined;
+        if (existingByDedup) return existingByDedup.id;
         // FIX (Des 2026): kunci cadangan nomor invoice — salinan bersih
         // ("Umum — Invoice #INV-...") dan salinan JSON mentah yang sudah
         // di-humanize ("Pesanan baru — Invoice #INV-...") merujuk invoice
         // yang sama walau bodynya berbeda dan dedupKey-nya sempat hilang.
         const invoice = extractInvoiceNumber(body);
-        if (invoice && state.notifications.some((n) => n.title === title && extractInvoiceNumber(n.body) === invoice)) return;
+        if (invoice) {
+          const existingByInvoice = state.notifications.find(
+            (n) => n.title === title && extractInvoiceNumber(n.body) === invoice,
+          );
+          if (existingByInvoice) return existingByInvoice.id;
+        }
         const now = Date.now();
-        if (state.notifications.some((n) => n.title === title && n.body === body &&
-          (now - new Date(n.date).getTime()) < 2 * 60 * 1000)) return;
+        const existingByText = state.notifications.find((n) => n.title === title && n.body === body &&
+          (now - new Date(n.date).getTime()) < 2 * 60 * 1000);
+        if (existingByText) return existingByText.id;
         const newNotif: AppNotification = {
           ...notif,
           title,
@@ -108,28 +123,59 @@ export const useNotificationCenterStore = create<NotificationCenterState>()(
           notifications: [newNotif, ...state.notifications],
           lastNotificationTimestamp: Date.now(),
         }));
+        return id;
       },
       
       markAsRead: (id) => {
+        // Ronde 3 (S-N08/D-09): tandai-baca yang gagal di server
+        // sebelumnya diam-diam "hidup lagi" sebagai belum dibaca saat
+        // fetch berikutnya. Sekarang: gagal = kembalikan ke belum
+        // dibaca + catat, supaya pengguna melihat keadaan sebenarnya.
+        // 404 berarti ID tidak ada di server (notifikasi lokal lama) —
+        // tetap anggap terbaca.
+        const prev = get().notifications.find((n) => n.id === id);
         set((state) => ({
           notifications: state.notifications.map((n) =>
             n.id === id ? { ...n, isRead: true } : n
           ),
         }));
         // Hanya kirim ke server untuk ID server asli — ID lokal (awalan
-        // \"local-\") tidak ada di DB, dulu PATCH-nya gagal diam-diam.
+        // "local-") tidak ada di DB, dulu PATCH-nya gagal diam-diam.
         // WS-2: PATCH dilacak supaya clearReadNotifications bisa menunggu
         // PATCH ini selesai dulu (menghilangkan race hapus-vs-tandai-baca).
         if (!id.startsWith('local-')) {
-          trackMarkRead(api.patch('/api/notifications', { id }));
+          trackMarkRead(
+            api.patch('/api/notifications', { id }).catch((e: any) => {
+              if (e?.response?.status === 404) return;
+              set((state) => ({
+                notifications: state.notifications.map((n) =>
+                  n.id === id ? { ...n, isRead: prev?.isRead ?? false } : n
+                ),
+              }));
+              console.warn('[NotifCenter] markAsRead gagal, dikembalikan ke belum dibaca:', id);
+            }),
+          );
         }
       },
 
       markAllAsRead: () => {
+        // Ronde 3 (S-N16): sama seperti markAsRead — gagal server =
+        // kembalikan keadaan semula, bukan pura-pura sudah dibaca semua.
+        const prevStates = new Map(get().notifications.map((n) => [n.id, n.isRead]));
         set((state) => ({
           notifications: state.notifications.map((n) => ({ ...n, isRead: true })),
         }));
-        trackMarkRead(api.patch('/api/notifications', { readAll: true }));
+        trackMarkRead(
+          api.patch('/api/notifications', { readAll: true }).catch(() => {
+            set((state) => ({
+              notifications: state.notifications.map((n) => ({
+                ...n,
+                isRead: prevStates.get(n.id) ?? n.isRead,
+              })),
+            }));
+            console.warn('[NotifCenter] markAllAsRead gagal, dikembalikan seperti semula.');
+          }),
+        );
       },
 
       // WS-2 (25 Nov 2026): hapus SATU notifikasi. Sebelumnya layar tidak
@@ -283,11 +329,14 @@ export const useNotificationCenterStore = create<NotificationCenterState>()(
 
             merged.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
             set({ notifications: merged, isLoading: false });
+            return true;
           } else {
             set({ isLoading: false });
+            return false;
           }
         } catch {
           set({ isLoading: false });
+          return false;
         }
       },
       

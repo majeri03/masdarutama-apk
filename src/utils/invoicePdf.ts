@@ -56,16 +56,24 @@ export const getStoreSettings = async () => {
 };
 
 // Helper terbilang rupiah
+// Ronde 3 (M-16): sisa 0 dulu tetap ditempel ("Dua Juta Lima Ratus  Ribu "
+// — spasi ganda + spasi akhir); sekarang bagian kosong dilewati.
+const joinTerbilang = (head: string, tail: string): string => (tail ? `${head} ${tail}` : head);
 export const numberToTerbilang = (num: number): string => {
+  if (!Number.isFinite(num) || num < 0) return '';
   const units = ['', 'Satu', 'Dua', 'Tiga', 'Empat', 'Lima', 'Enam', 'Tujuh', 'Delapan', 'Sembilan', 'Sepuluh', 'Sebelas'];
   if (num < 12) return units[num];
-  if (num < 20) return numberToTerbilang(num - 10) + ' Belas';
-  if (num < 100) return numberToTerbilang(Math.floor(num / 10)) + ' Puluh ' + numberToTerbilang(num % 10);
-  if (num < 200) return 'Seratus ' + numberToTerbilang(num - 100);
-  if (num < 1000) return numberToTerbilang(Math.floor(num / 100)) + ' Ratus ' + numberToTerbilang(num % 100);
-  if (num < 2000) return 'Seribu ' + numberToTerbilang(num - 1000);
-  if (num < 1000000) return numberToTerbilang(Math.floor(num / 1000)) + ' Ribu ' + numberToTerbilang(num % 1000);
-  if (num < 1000000000) return numberToTerbilang(Math.floor(num / 1000000)) + ' Juta ' + numberToTerbilang(num % 1000000);
+  if (num < 20) return joinTerbilang(numberToTerbilang(num - 10), 'Belas');
+  if (num < 100) return joinTerbilang(numberToTerbilang(Math.floor(num / 10)) + ' Puluh', numberToTerbilang(num % 10));
+  if (num < 200) return joinTerbilang('Seratus', numberToTerbilang(num - 100));
+  if (num < 1000) return joinTerbilang(numberToTerbilang(Math.floor(num / 100)) + ' Ratus', numberToTerbilang(num % 100));
+  if (num < 2000) return joinTerbilang('Seribu', numberToTerbilang(num - 1000));
+  if (num < 1000000) return joinTerbilang(numberToTerbilang(Math.floor(num / 1000)) + ' Ribu', numberToTerbilang(num % 1000));
+  if (num < 1000000000) return joinTerbilang(numberToTerbilang(Math.floor(num / 1000000)) + ' Juta', numberToTerbilang(num % 1000000));
+  // Ronde 3 (M-16): dulu >= Rp 1 miliar langsung jadi angka mentah
+  // ("1500000000") karena tidak ada cabang miliar/triliun.
+  if (num < 1000000000000) return joinTerbilang(numberToTerbilang(Math.floor(num / 1000000000)) + ' Miliar', numberToTerbilang(num % 1000000000));
+  if (num < 1000000000000000) return joinTerbilang(numberToTerbilang(Math.floor(num / 1000000000000)) + ' Triliun', numberToTerbilang(num % 1000000000000));
   return num.toString();
 };
 
@@ -1197,13 +1205,31 @@ export const generateInvoiceHtml = (
   }
 };
 
+// Ronde 3 (D-60/M-16): teks polos untuk struk thermal — printer thermal
+// mencetak teks mentah, BUKAN HTML. escapeHtml di sini membuat "&amp;"
+// tercetak harfiah di struk. Angka juga dijaga: null/NaN jadi 0, bukan
+// crash atau "NaN".
+const thermalText = (v: unknown): string =>
+  String(v ?? '').replace(/[\r\n]+/g, ' ').trim();
+const thermalRp = (n: unknown): string => {
+  const v = Number(n);
+  return (Number.isFinite(v) ? Math.round(v) : 0).toLocaleString('id-ID');
+};
+const thermalQty = (n: unknown): string => {
+  const v = Number(n);
+  return Number.isFinite(v) ? String(v) : '0';
+};
+
 export const generateThermalReceiptString = (sale: Sale, store: any): string => {
   const layout = useInvoiceLayoutStore.getState();
   const { storeName, storeAddress, storePhone, storeTagline } = getStoreDisplay(store);
+  // Ronde 3 (M-16): tanggal struk pakai WITA seperti invoice HTML —
+  // sebelumnya memakai zona HP (bisa beda sehari bila HP di WIB).
   const dateStr = new Date(sale.createdAt || sale.saleDate).toLocaleDateString('id-ID', {
     day: '2-digit', month: '2-digit', year: 'numeric',
+    timeZone: 'Asia/Makassar',
   });
-  
+
   let paperWidthChars = 32;
   if (layout.paperSize && layout.paperSize.includes('80')) {
     paperWidthChars = 48;
@@ -1212,57 +1238,57 @@ export const generateThermalReceiptString = (sale: Sale, store: any): string => 
   }
   const separator = '-'.repeat(paperWidthChars);
   const doubleSeparator = '='.repeat(paperWidthChars);
-  
+
   let receipt = '';
-  
+
   // Header
   if (layout.showHeader) {
-    receipt += `[C]<b>${escapeHtml(storeName)}</b>\n`;
-    if (storeTagline) receipt += `[C]${escapeHtml(storeTagline)}\n`;
-    if (storeAddress) receipt += `[C]${escapeHtml(storeAddress)}\n`;
-    if (storePhone) receipt += `[C]Telp: ${escapeHtml(storePhone)}\n`;
+    receipt += `[C]<b>${thermalText(storeName)}</b>\n`;
+    if (storeTagline) receipt += `[C]${thermalText(storeTagline)}\n`;
+    if (storeAddress) receipt += `[C]${thermalText(storeAddress)}\n`;
+    if (storePhone) receipt += `[C]Telp: ${thermalText(storePhone)}\n`;
     receipt += `[C]${separator}\n`;
   }
 
   // Meta
-  receipt += `[L]No. INV: ${escapeHtml(sale.invoiceNumber)}\n`;
+  receipt += `[L]No. INV: ${thermalText(sale.invoiceNumber)}\n`;
   receipt += `[L]Tanggal: ${dateStr}\n`;
-  receipt += `[L]Kasir  : ${escapeHtml(sale.cashier?.name) || '-'}\n`;
+  receipt += `[L]Kasir  : ${thermalText(sale.cashier?.name) || '-'}\n`;
   if (layout.showCustomerInfo && sale.customer) {
-    receipt += `[L]Plgn   : ${escapeHtml(sale.customer.name)}\n`;
+    receipt += `[L]Plgn   : ${thermalText(sale.customer.name)}\n`;
   }
   receipt += `[C]${doubleSeparator}\n`;
   receipt += `[L]<b>DAFTAR BARANG</b>\n`;
-  
+
   // Items
   const items = sale.saleItems || [];
   items.forEach((item) => {
-    receipt += `[L]<b>${escapeHtml(item.product.name)}</b>\n`;
-    receipt += `[L]${item.quantity} ${escapeHtml(item.unit?.symbol || item.unit?.name) || 'Unit'} x Rp ${item.unitPrice.toLocaleString('id-ID')}\n`;
-    if (item.discount > 0) {
-      receipt += `[L]Diskon: -Rp ${item.discount.toLocaleString('id-ID')}\n`;
+    receipt += `[L]<b>${thermalText(item.product.name)}</b>\n`;
+    receipt += `[L]${thermalQty(item.quantity)} ${thermalText(item.unit?.symbol || item.unit?.name) || 'Unit'} x Rp ${thermalRp(item.unitPrice)}\n`;
+    if (Number(item.discount) > 0) {
+      receipt += `[L]Diskon: -Rp ${thermalRp(item.discount)}\n`;
     }
-    receipt += `[R]Rp ${item.subtotal.toLocaleString('id-ID')}\n`;
+    receipt += `[R]Rp ${thermalRp(item.subtotal)}\n`;
   });
-  
+
   receipt += `[C]${separator}\n`;
-  
+
   // Totals
-  receipt += `[L]Subtotal[R]Rp ${sale.totalAmount.toLocaleString('id-ID')}\n`;
-  if (sale.discount > 0) receipt += `[L]Diskon[R]-Rp ${sale.discount.toLocaleString('id-ID')}\n`;
-  if (sale.tax > 0) receipt += `[L]Pajak[R]Rp ${sale.tax.toLocaleString('id-ID')}\n`;
-  receipt += `[L]<b>GRAND TOTAL</b>[R]<b>Rp ${sale.grandTotal.toLocaleString('id-ID')}</b>\n`;
+  receipt += `[L]Subtotal[R]Rp ${thermalRp(sale.totalAmount)}\n`;
+  if (Number(sale.discount) > 0) receipt += `[L]Diskon[R]-Rp ${thermalRp(sale.discount)}\n`;
+  if (Number(sale.tax) > 0) receipt += `[L]Pajak[R]Rp ${thermalRp(sale.tax)}\n`;
+  receipt += `[L]<b>GRAND TOTAL</b>[R]<b>Rp ${thermalRp(sale.grandTotal)}</b>\n`;
   receipt += `[C]${separator}\n`;
-  receipt += `[L]Bayar (${PAYMENT_LABEL[sale.paymentMethod] || escapeHtml(sale.paymentMethod)})[R]Rp ${sale.paidAmount.toLocaleString('id-ID')}\n`;
-  receipt += `[L]Kembalian[R]Rp ${sale.changeAmount.toLocaleString('id-ID')}\n`;
-  
+  receipt += `[L]Bayar (${PAYMENT_LABEL[sale.paymentMethod] || thermalText(sale.paymentMethod)})[R]Rp ${thermalRp(sale.paidAmount)}\n`;
+  receipt += `[L]Kembalian[R]Rp ${thermalRp(sale.changeAmount)}\n`;
+
   // Footer
   if (layout.showFooter) {
     receipt += `[C]${separator}\n`;
     receipt += `[C]<b>TERIMA KASIH</b>\n`;
-    receipt += `[C]${escapeHtml(layout.footerTerms) || 'Barang yang sudah dibeli tidak dapat ditukar atau dikembalikan'}\n`;
+    receipt += `[C]${thermalText(layout.footerTerms) || 'Barang yang sudah dibeli tidak dapat ditukar atau dikembalikan'}\n`;
   }
-  
+
   return receipt;
 };
 

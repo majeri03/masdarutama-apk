@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -8,10 +8,11 @@ import {
   ActivityIndicator,
   Alert,
   Platform,
+  BackHandler,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { useNavigation } from '@react-navigation/native';
+import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { Colors, Spacing, FontSize, FontWeight, BorderRadius } from '../constants/theme';
 import { GlassCard } from '../components/ui';
 import { AppToast } from '../utils/toast';
@@ -19,6 +20,7 @@ import { clampProgressPercent } from '../utils/displayGuards';
 import {
   checkForUpdate,
   downloadApk,
+  cancelActiveDownload,
   installApk,
   formatBytes,
   CURRENT_VERSION,
@@ -33,13 +35,42 @@ type UpdateState =
   | { status: 'checking' }
   | { status: 'no_update' }
   | { status: 'update_available'; manifest: UpdateManifest }
-  | { status: 'downloading'; progress: DownloadProgress }
+  | { status: 'downloading'; progress: DownloadProgress; manifest: UpdateManifest }
   | { status: 'downloaded'; apkPath: string; manifest: UpdateManifest }
   | { status: 'error'; message: string };
 
 export const AppUpdateScreen: React.FC = () => {
   const navigation = useNavigation<any>();
   const [state, setState] = useState<UpdateState>({ status: 'idle' });
+  // Ronde 3 (UI-147): flag batal — janji download yang sedang jalan
+  // tetap resolve belakangan; tanpa flag ini ia akan menimpa state
+  // dengan 'error' sesudah pengguna membatalkan.
+  const downloadCancelledRef = useRef(false);
+
+  // Ronde 3 (D-45/D-46): tombol Back Android. Selama download berjalan,
+  // keluar layar akan meninggalkan download tanpa status — tahan dan
+  // arahkan ke tombol batal. Update wajib juga tidak bisa dilewati
+  // lewat Back (tombol kembali header sudah disembunyikan).
+  useFocusEffect(
+    useCallback(() => {
+      const onBackPress = () => {
+        if (state.status === 'downloading') {
+          AppToast.info('Download Berjalan', 'Batalkan download dulu bila ingin keluar dari layar ini.');
+          return true;
+        }
+        if (
+          (state.status === 'update_available' || state.status === 'downloaded') &&
+          state.manifest.mandatory === true
+        ) {
+          AppToast.info('Pembaruan Wajib', 'Selesaikan pembaruan wajib ini sebelum keluar.');
+          return true;
+        }
+        return false;
+      };
+      const sub = BackHandler.addEventListener('hardwareBackPress', onBackPress);
+      return () => sub.remove();
+    }, [state]),
+  );
 
   const isManifestConfigured = !UPDATE_MANIFEST_URL.includes('GANTI_DENGAN_FILE_ID');
 
@@ -76,18 +107,33 @@ export const AppUpdateScreen: React.FC = () => {
   }, [isManifestConfigured]);
 
   const handleDownload = useCallback(async (manifest: UpdateManifest) => {
-    setState({ status: 'downloading', progress: { bytesWritten: 0, totalBytesExpected: 0, fraction: 0 } });
+    downloadCancelledRef.current = false;
+    setState({ status: 'downloading', progress: { bytesWritten: 0, totalBytesExpected: 0, fraction: 0 }, manifest });
 
     const apkPath = await downloadApk(manifest.apkUrl, (progress) => {
-      setState({ status: 'downloading', progress });
+      if (downloadCancelledRef.current) return;
+      setState({ status: 'downloading', progress, manifest });
     }, manifest.sha256);
 
+    // Ronde 3 (UI-147): download dibatalkan — jangan timpa state
+    // 'update_available' yang sudah dipulihkan tombol batal.
+    if (downloadCancelledRef.current) return;
     if (apkPath) {
       setState({ status: 'downloaded', apkPath, manifest });
       AppToast.success('Download Selesai', 'APK berhasil diunduh. Klik "Install Sekarang" untuk memperbarui.');
     } else {
       setState({ status: 'error', message: 'Gagal mengunduh APK. Cek koneksi internet Anda.' });
     }
+  }, []);
+
+  // Ronde 3 (UI-147/D-44): tombol batal download. Update wajib tidak
+  // boleh dibatalkan (manifest.mandatory) — tombol hanya tampil untuk
+  // update biasa.
+  const handleCancelDownload = useCallback((manifest: UpdateManifest) => {
+    downloadCancelledRef.current = true;
+    cancelActiveDownload();
+    setState({ status: 'update_available', manifest });
+    AppToast.info('Download Dibatalkan', 'Unduhan dibatalkan. Anda bisa mengunduh lagi kapan saja.');
   }, []);
 
   const handleInstall = useCallback(async (apkPath: string) => {
@@ -213,7 +259,7 @@ export const AppUpdateScreen: React.FC = () => {
       }
 
       case 'downloading': {
-        const { progress } = state;
+        const { progress, manifest } = state;
         // UI-136 (kat. D): persen dijepit 0–100 oleh clampProgressPercent
         // (lihat src/utils/displayGuards.ts + testnya).
         const pct = clampProgressPercent(progress.fraction);
@@ -236,6 +282,18 @@ export const AppUpdateScreen: React.FC = () => {
                 : formatBytes(progress.bytesWritten)}
             </Text>
             <Text style={styles.statusText}>Jangan tutup aplikasi selama proses ini...</Text>
+            {/* Ronde 3 (UI-147/D-44): batalkan download (update biasa). */}
+            {!manifest.mandatory && (
+              <TouchableOpacity
+                style={[styles.checkBtn, { backgroundColor: Colors.error }]}
+                onPress={() => handleCancelDownload(manifest)}
+                accessibilityRole="button"
+                accessibilityLabel="Batalkan download"
+              >
+                <Ionicons name="close-circle-outline" size={18} color="#fff" />
+                <Text style={styles.checkBtnText}>Batalkan Download</Text>
+              </TouchableOpacity>
+            )}
           </View>
         );
       }

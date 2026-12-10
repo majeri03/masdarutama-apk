@@ -26,7 +26,9 @@ import { masterService } from '../services/master.service';
 import { useSidebarStore } from '../stores/sidebar.store';
 import { useAuthStore } from '../stores/auth.store';
 import { useDebouncedValue } from '../utils/debounce';
-import { generateIdempotencyKey } from '../utils/idempotency';
+import { getOrCreateIntent, clearIntent, stableFingerprint } from '../utils/intentKey';
+import { parseRupiah } from '../utils/moneyInput';
+import { formatCurrency } from '../utils/formatters';
 import { AppToast } from '../utils/toast';
 
 // Helper WITA Timezone formatting
@@ -69,7 +71,7 @@ const STATUS_CONFIG: Record<string, { color: string; bg: string; label: string; 
   UNPAID: { color: Colors.error, bg: Colors.errorLight, label: 'Belum Lunas', icon: 'close-circle-outline' },
   PARTIAL: { color: Colors.warning, bg: Colors.warningLight, label: 'Dicicil', icon: 'hourglass-outline' },
   PAID: { color: Colors.success, bg: Colors.successLight, label: 'Lunas', icon: 'checkmark-circle-outline' },
-  OVERDUE: { color: '#7F1D1D', bg: '#FEE2E2', label: 'Terlambat', icon: 'alert-circle-outline' },
+  OVERDUE: { color: '#7F1D1D', bg: '#FEE2E2', label: 'Jatuh Tempo', icon: 'alert-circle-outline' },
 };
 
 const PAYMENT_LABEL: Record<string, string> = {
@@ -114,10 +116,21 @@ export const DebtScreen: React.FC = () => {
     if (searchParam) {
       setSearch(searchParam);
     }
-  }, [route.params?.search, route.params?.customerName]);
+    // Ronde 3 (D-03): notifikasi utang jatuh tempo membuka layar ini
+    // dengan filter OVERDUE — sebelumnya param status dibuang dan tap
+    // notifikasi hanya membuka daftar tanpa filter.
+    const statusParam = route.params?.status;
+    if (typeof statusParam === 'string' && statusParam) {
+      setStatusFilter(statusParam);
+    }
+  }, [route.params?.search, route.params?.customerName, route.params?.status]);
   const [statusFilter, setStatusFilter] = useState<string>('');
   const [startDate, setStartDate] = useState<Date | null>(null);
   const [endDate, setEndDate] = useState<Date | null>(null);
+  // Ronde 3 (F-09): rentang tanggal akhir < awal tidak valid — tampilkan
+  // peringatan dan jangan memfilter (daftar kosong tanpa penjelasan
+  // membuat pengguna mengira tidak ada tagihan).
+  const dateRangeInvalid = Boolean(startDate && endDate && endDate < startDate);
 
   // Repayment Modal
   const [showPayModal, setShowPayModal] = useState(false);
@@ -126,8 +139,8 @@ export const DebtScreen: React.FC = () => {
   const [payMethod, setPayMethod] = useState<'CASH' | 'TRANSFER' | 'DEBIT_CARD' | 'QRIS'>('CASH');
   const [payNotes, setPayNotes] = useState('');
   const [submittingPayment, setSubmittingPayment] = useState(false);
-  // APK-LOG-01: satu kunci per niat bayar (lihat POSScreen).
-  const payKeyRef = useRef<string | null>(null);
+  // Ronde 3 (LOG-B): kunci niat bayar kini dipersist via `intentKey`
+  // (AsyncStorage) + fingerprint isi — lihat `handlePaySubmit`.
 
   // Detail Modal (pola tabel TransactionHistoryScreen, Nov 2026): baris
   // tabel hanya menampilkan info paling penting; semua info lengkap ada
@@ -156,7 +169,10 @@ export const DebtScreen: React.FC = () => {
   /** Filter tanggal (client-side, seperti sebelumnya) + hitung total ringkasan. */
   const applyDebtFilterAndTotals = (list: any[]) => {
     let finalData = list;
-    if (startDate || endDate) {
+    // Ronde 3 (F-09): rentang tidak valid -> jangan memfilter; daftar
+    // kosong tanpa penjelasan lebih menyesatkan daripada tanpa filter.
+    const rangeInvalid = Boolean(startDate && endDate && endDate < startDate);
+    if ((startDate || endDate) && !rangeInvalid) {
       finalData = finalData.filter((d: any) => {
         const txDate = new Date(d.createdAt);
         if (startDate && txDate < startDate) return false;
@@ -303,48 +319,68 @@ export const DebtScreen: React.FC = () => {
 
   const handleOpenPayModal = (debt: any) => {
     setSelectedDebt(debt);
-    setPayAmount(String(debt.remainingDebt));
+    // Ronde 3 (F-19): remainingDebt bisa null — String(null) = "null"
+    // lalu tampil sebagai "null" di input. Kosongkan saja bila tak ada.
+    const remaining = Number(debt.remainingDebt);
+    setPayAmount(Number.isFinite(remaining) ? String(Math.round(remaining)) : '');
     setPayMethod('CASH');
     setPayNotes('');
     setShowPayModal(true);
   };
 
   const handlePaySubmit = async () => {
-    const amountNum = Number(payAmount || 0);
-    // WS-3 (paket ke-5): Number('abc') = NaN, dan NaN <= 0 bernilai false —
-    // tanpa cek isNaN, ketikan huruf lolos validasi lalu terkirim sebagai
-    // amount null (JSON.stringify(NaN) = null) dan backend menolaknya.
-    if (!payAmount || isNaN(amountNum) || amountNum <= 0) {
-      AppToast.info('Perhatian', 'Masukkan jumlah pembayaran yang valid.');
+    // Ronde 3 (M-12): guard di dalam fungsi, bukan hanya di tombol —
+    // dua ketukan cepat tetap hanya memproses satu pembayaran.
+    if (submittingPayment) return;
+    // Ronde 3 (M-15/F-23): "100.000" = Rp 100.000 (bukan Rp 100);
+    // huruf/pecahan/negatif ditolak sebelum terkirim.
+    const amountNum = parseRupiah(payAmount);
+    if (amountNum === null || amountNum <= 0) {
+      AppToast.info('Perhatian', 'Masukkan jumlah pembayaran yang valid (angka Rupiah bulat, mis. 100000).');
       return;
     }
 
-    if (amountNum > Number(selectedDebt.remainingDebt)) {
+    // Ronde 3 (F-19): remainingDebt bisa null/undefined — cek hanya bila
+    // nilainya ada; bila tidak ada, serahkan ke server (jangan crash di
+    // .toLocaleString() pada null).
+    const remainingNum = Number(selectedDebt.remainingDebt);
+    if (Number.isFinite(remainingNum) && amountNum > remainingNum) {
       Alert.alert(
         'Perhatian',
-        `Pembayaran melebihi sisa tagihan (Maksimal Rp ${selectedDebt.remainingDebt.toLocaleString('id-ID')}).`
+        `Pembayaran melebihi sisa tagihan (Maksimal ${formatCurrency(remainingNum)}).`
       );
       return;
     }
 
     setSubmittingPayment(true);
     try {
-      if (!payKeyRef.current) {
-        payKeyRef.current = generateIdempotencyKey();
-      }
+      // Ronde 3 (LOG-B): kunci niat dipersist + fingerprint isi; tanggal
+      // bayar dicatat SEKALI per niat (di `extra`) supaya retry tidak
+      // mengubah isi payload dan tidak selalu 409.
+      const intent = await getOrCreateIntent(
+        'debt-pay',
+        stableFingerprint({
+          type: activeTab,
+          debtId: selectedDebt.id,
+          amount: amountNum,
+          paymentMethod: payMethod,
+          notes: payNotes || undefined,
+        }),
+        { paymentDate: new Date().toISOString() },
+      );
       const payload: DebtPaymentPayload = {
         type: activeTab,
         debtId: selectedDebt.id,
         amount: amountNum,
         paymentMethod: payMethod,
-        paymentDate: new Date().toISOString(), // Standard UTC, backend will format WITA or use directly
+        paymentDate: intent.extra?.paymentDate || new Date().toISOString(),
         notes: payNotes || `Cicilan via Mobile App: ${PAYMENT_LABEL[payMethod]}`,
-        idempotencyKey: payKeyRef.current,
+        idempotencyKey: intent.key,
       };
 
       const res = await debtService.payDebt(payload);
       if (res.success) {
-        payKeyRef.current = null;
+        await clearIntent('debt-pay');
         Alert.alert('Sukses', `Pembayaran sebesar Rp ${amountNum.toLocaleString('id-ID')} berhasil dicatat!`);
         setShowPayModal(false);
         fetchDebts();
@@ -483,6 +519,14 @@ export const DebtScreen: React.FC = () => {
           </Text>
         </GlassCard>
       </View>
+      {/* Ronde 3 (F-04): total ringkasan hanya dihitung dari tagihan yang
+          sudah dimuat — kalau masih ada halaman berikut, beri tahu supaya
+          kasir tidak mengira total ini total keseluruhan. */}
+      {debtHasMore ? (
+        <Text style={{ paddingHorizontal: Spacing.lg, color: Colors.textSecondary, fontSize: FontSize.sm, marginBottom: Spacing.sm }}>
+          * Total di atas dihitung dari tagihan yang sudah dimuat. Gulir ke bawah untuk memuat sisanya.
+        </Text>
+      ) : null}
 
       {/* Search and Filters — 2 baris: baris 1 pencarian lebar penuh,
           baris 2 filter tanggal, supaya tidak sempit di layar 360px. */}
@@ -527,11 +571,18 @@ export const DebtScreen: React.FC = () => {
             <DatePickerInput
               value={endDate}
               onChange={setEndDate}
-              placeholder="Sp Tgl"
+              placeholder="s/d Tgl"
               compact={true}
             />
           </View>
         </View>
+        {/* Ronde 3 (F-09): beri tahu rentang tidak valid; filter tanggal
+            dilewati sampai pengguna memperbaikinya. */}
+        {dateRangeInvalid ? (
+          <Text style={{ paddingHorizontal: Spacing.lg, color: Colors.error, fontSize: FontSize.sm, marginBottom: Spacing.sm }}>
+            Tanggal akhir lebih awal dari tanggal awal — filter tanggal tidak dipakai sampai diperbaiki.
+          </Text>
+        ) : null}
         
         <ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator={false} style={styles.statusScroll} contentContainerStyle={styles.statusContent}>
           {[
@@ -842,7 +893,7 @@ export const DebtScreen: React.FC = () => {
                 <View style={styles.modalSummary}>
                   <Text style={styles.modalSumLabel}>Sisa Tagihan Saat Ini</Text>
                   <Text style={styles.modalSumVal} numberOfLines={1} adjustsFontSizeToFit>
-                    Rp {selectedDebt.remainingDebt.toLocaleString('id-ID')}
+                    {formatCurrency(Number(selectedDebt.remainingDebt) || 0)}
                   </Text>
                 </View>
 
@@ -861,11 +912,14 @@ export const DebtScreen: React.FC = () => {
                 />
                 {/* Teks bantu: jumlah yang diketik dalam format Rupiah,
                     supaya kasir bisa cek ketikannya sebelum menyimpan. */}
-                {payAmount.trim() !== '' && !isNaN(Number(payAmount)) ? (
-                  <Text style={styles.amountHint}>
-                    Rp {Number(payAmount).toLocaleString('id-ID')}
-                  </Text>
-                ) : null}
+                {(() => {
+                  const hint = parseRupiah(payAmount);
+                  return hint !== null ? (
+                    <Text style={styles.amountHint}>
+                      Rp {hint.toLocaleString('id-ID')}
+                    </Text>
+                  ) : null;
+                })()}
 
                 {/* Method selector */}
                 <Text style={styles.inputLabel}>Metode Pembayaran</Text>

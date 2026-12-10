@@ -14,7 +14,7 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useNavigation } from '@react-navigation/native';
+import { useNavigation, useRoute } from '@react-navigation/native';
 import { useAuthStore } from '../stores/auth.store';
 import { masterService } from '../services/master.service';
 import { Ionicons } from '@expo/vector-icons';
@@ -35,6 +35,7 @@ export const LoginScreen: React.FC = () => {
   // passwordnya BENAR). Tampilkan kotak kuning + tombol ke layar OTP.
   const [isUnverified, setIsUnverified] = useState(false);
   const navigation = useNavigation<any>();
+  const route = useRoute<any>();
   const { login, isLoading } = useAuthStore();
   // UI-007 (kat. C): tombol Enter di email memindahkan fokus ke password.
   const passwordRef = useRef<TextInput>(null);
@@ -77,6 +78,12 @@ export const LoginScreen: React.FC = () => {
       const savedEmail = await SecureStore.getItemAsync('saved_email');
       if (savedEmail) {
         setEmail(savedEmail);
+      }
+      // Ronde 3 (S-E03): email dari layar verifikasi OTP — isi langsung
+      // supaya pengguna tidak mengetik ulang sesudah verifikasi.
+      const paramEmail = route.params?.email;
+      if (typeof paramEmail === 'string' && paramEmail.trim()) {
+        setEmail(paramEmail.trim());
       }
     } catch (e) {
       console.warn('[BIOMETRICS] Initialization error:', e);

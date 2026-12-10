@@ -153,6 +153,10 @@ export const StorageManagerScreen: React.FC = () => {
   // UI-140 (kat. E): status kuota mengikuti persen terpakai
   // (lihat src/utils/displayGuards.ts + testnya).
   const quotaStatus = quotaStatusFor(quota.usedPercent);
+  // Ronde 3 (D-41): statistik gagal dimuat (loadError) dan belum ada data
+  // sama sekali — JANGAN tampilkan "0 MB / Aman". Angka 0 itu bohong:
+  // kuotanya tidak diketahui, bukan kosong.
+  const quotaUnknown = loadError && !stats;
 
   return (
     <SafeAreaView style={styles.container}>
@@ -216,11 +220,13 @@ export const StorageManagerScreen: React.FC = () => {
             <View style={{ flex: 1 }}>
               <Text style={styles.quotaLabel}>Kapasitas Cloudflare R2</Text>
               <Text style={styles.quotaVal} numberOfLines={1}>
-                {Math.round(quota.estimatedUsedMB).toLocaleString('id-ID')} MB / {quota.maxGB} GB
+                {quotaUnknown
+                  ? 'Tidak diketahui'
+                  : `${Math.round(quota.estimatedUsedMB).toLocaleString('id-ID')} MB / ${quota.maxGB} GB`}
               </Text>
             </View>
             <View style={styles.quotaPercentBadge}>
-              <Text style={styles.quotaPercentText}>{Math.round(quota.usedPercent)}%</Text>
+              <Text style={styles.quotaPercentText}>{quotaUnknown ? '?' : `${Math.round(quota.usedPercent)}%`}</Text>
             </View>
           </View>
 
@@ -236,9 +242,9 @@ export const StorageManagerScreen: React.FC = () => {
 
           <View style={styles.quotaFooter}>
             <Text style={styles.quotaFootText} numberOfLines={1}>
-              Total Gambar Terdeteksi: <Text style={{ color: Colors.textPrimary, fontWeight: 'bold' }}>{quota.totalImages}</Text>
+              Total Gambar Terdeteksi: <Text style={{ color: Colors.textPrimary, fontWeight: 'bold' }}>{quotaUnknown ? '—' : quota.totalImages}</Text>
             </Text>
-            <Text style={[styles.quotaSafeText, { color: quotaStatus.color }]}>{quotaStatus.label}</Text>
+            <Text style={[styles.quotaSafeText, { color: quotaUnknown ? Colors.textTertiary : quotaStatus.color }]}>{quotaUnknown ? 'Tidak diketahui' : quotaStatus.label}</Text>
           </View>
         </GlassCard>
 

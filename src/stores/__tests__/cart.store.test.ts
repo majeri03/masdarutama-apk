@@ -148,18 +148,37 @@ describe('cart store — item', () => {
     expect(store.getState().items[0].quantity).toBe(1);
   });
 
-  it('updateQuantity menurunkan diskon bila qty turun (subtotal tidak negatif)', async () => {
+  it('updateQuantity NaN/pecahan diabaikan (M-18 — server hanya terima qty bulat)', async () => {
     const store = await freshStore();
     store.getState().addItem(makeProduct(), 'unit-sak');
     const { id } = store.getState().items[0];
-    store.getState().updateQuantity(id, 2);
-    // Diskon 160.000 sah saat qty 2 (maks 2 x 85.000), tapi melebihi
-    // harga saat qty turun ke 1 — harus dipangkas ke 85.000.
-    store.getState().updateItemDiscount(id, 160000);
-    store.getState().updateQuantity(id, 1);
+    store.getState().updateQuantity(id, NaN);
+    expect(store.getState().items[0].quantity).toBe(1);
+    store.getState().updateQuantity(id, 1.5);
+    expect(store.getState().items[0].quantity).toBe(1);
+    store.getState().updateQuantity(id, 3);
+    expect(store.getState().items[0].quantity).toBe(3);
+  });
+
+  it('updateItemPrice sinkron ke harga master + batasi diskon (M-05)', async () => {
+    const store = await freshStore();
+    store.getState().addItem(makeProduct(), 'unit-sak');
+    const { id } = store.getState().items[0];
+    store.getState().updateItemDiscount(id, 80000);
+    store.getState().updateItemPrice(id, 90000);
     const item = store.getState().items[0];
-    expect(item.discount).toBe(85000);
-    expect(item.subtotal).toBe(0);
+    expect(item.unitPrice).toBe(90000);
+    expect(item.subtotal).toBe(10000);
+    // Harga turun di bawah diskon -> diskon dipangkas, subtotal tidak negatif.
+    store.getState().updateItemPrice(id, 50000);
+    const item2 = store.getState().items[0];
+    expect(item2.discount).toBe(50000);
+    expect(item2.subtotal).toBe(0);
+    // Harga tidak valid ditolak.
+    store.getState().updateItemPrice(id, NaN);
+    expect(store.getState().items[0].unitPrice).toBe(50000);
+    store.getState().updateItemPrice(id, -100);
+    expect(store.getState().items[0].unitPrice).toBe(50000);
   });
 });
 
@@ -220,6 +239,20 @@ describe('cart store — diskon & total (QA M-30)', () => {
     store.getState().addItem(makeProduct(), 'unit-sak');
     store.getState().setDiscount(85000);
     expect(store.getState().getCalculation().grandTotal).toBe(0);
+  });
+
+  it('getCalculation membulatkan pecahan peninggalan data lama (M-13)', async () => {
+    const store = await freshStore();
+    store.getState().addItem(makeProduct(), 'unit-sak');
+    const { id } = store.getState().items[0];
+    // Simulasi data lama ter-persist dengan pecahan.
+    useCartStore.setState((s) => ({
+      items: s.items.map((it) => (it.id === id ? { ...it, unitPrice: 85000.5, subtotal: 85000.5 } : it)),
+    }));
+    const calc = store.getState().getCalculation();
+    expect(calc.subtotal).toBe(85001);
+    expect(calc.grandTotal).toBe(85001);
+    expect(Number.isInteger(calc.grandTotal)).toBe(true);
   });
 });
 
@@ -287,16 +320,17 @@ describe('cart store — hold / resume / clear', () => {
     expect(store.getState().heldCarts).toHaveLength(0);
   });
 
-  it('clearCart mengosongkan aktif tapi mempertahankan held cart', async () => {
+  it('clearAllCarts mengosongkan aktif DAN held cart (S-L01)', async () => {
     const store = await freshStore();
     store.getState().addItem(makeProduct(), 'unit-sak');
     store.getState().holdCart();
     store.getState().addItem(makeProduct(), 'unit-kg');
-    store.getState().clearCart();
+    store.getState().clearAllCarts();
     const s = store.getState();
     expect(s.items).toHaveLength(0);
+    expect(s.heldCarts).toHaveLength(0);
+    expect(s.selectedCustomerId).toBeNull();
     expect(s.discount).toBe(0);
-    expect(s.heldCarts).toHaveLength(1);
   });
 });
 

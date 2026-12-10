@@ -13,12 +13,21 @@ import { Ionicons } from '@expo/vector-icons';
 import { Colors, BorderRadius, Spacing, FontSize, FontWeight } from '../../constants/theme';
 import { pickAndCompressImage } from '../../utils/imageCompressor';
 import { uploadService } from '../../services/upload.service';
+import { AppToast } from '../../utils/toast';
+
+// Ronde 3 (D-56): upload mengembalikan ukuran file asli — diteruskan ke
+// pemanggil supaya sinkronisasi foto (mis. DeliveryPhoto) tidak lagi
+// memakai angka tebakan 200 KB.
+export interface UploadedImageMeta {
+  sizeBytes: number;
+  filename: string;
+}
 
 interface ProofImageUploaderProps {
   label: string;
   sublabel?: string;
   imageUrl?: string | null;
-  onImageUploaded: (url: string | null) => void;
+  onImageUploaded: (url: string | null, meta?: UploadedImageMeta) => void;
   folder?: 'proofs_delivery' | 'proofs_payment' | 'products';
   required?: boolean;
 }
@@ -34,6 +43,38 @@ export const ProofImageUploader: React.FC<ProofImageUploaderProps> = ({
   const [processing, setProcessing] = useState(false);
   const [previewModalVisible, setPreviewModalVisible] = useState(false);
   const [fileSizeKB, setFileSizeKB] = useState<number | null>(null);
+  // Ronde 3 (D-38): URI lokal foto yang gagal diunggah disimpan — foto
+  // TIDAK hilang; pengguna bisa coba unggah lagi tanpa memotret ulang.
+  const [retryUri, setRetryUri] = useState<string | null>(null);
+  // Ronde 3 (F-15): gambar rusak tampil kotak hitam tanpa penjelasan —
+  // tandai gagal lalu tampilkan placeholder.
+  const [previewFailed, setPreviewFailed] = useState(false);
+
+  const uploadLocalUri = async (localUri: string): Promise<boolean> => {
+    const uploadRes = await uploadService.uploadImage(localUri, folder);
+    if (uploadRes.success && uploadRes.data?.url) {
+      onImageUploaded(uploadRes.data.url, {
+        sizeBytes: uploadRes.data.sizeBytes,
+        filename: uploadRes.data.filename,
+      });
+      setRetryUri(null);
+      return true;
+    }
+    // Gagal: simpan URI lokal supaya bisa dicoba lagi (D-38).
+    setRetryUri(localUri);
+    Alert.alert('Gagal Upload', `${uploadRes.error || 'Gagal mengunggah foto ke server.'} Foto masih tersimpan di HP — tekan "Coba Upload Lagi".`);
+    return false;
+  };
+
+  const handleRetryUpload = async () => {
+    if (!retryUri) return;
+    setProcessing(true);
+    try {
+      await uploadLocalUri(retryUri);
+    } finally {
+      setProcessing(false);
+    }
+  };
 
   const handlePick = async (source: 'camera' | 'gallery') => {
     setProcessing(true);
@@ -51,12 +92,7 @@ export const ProofImageUploader: React.FC<ProofImageUploaderProps> = ({
       setFileSizeKB(result.fileSizeKB);
 
       // Upload langsung ke backend R2 dengan tracking progres & kompresi
-      const uploadRes = await uploadService.uploadImage(result.uri, folder);
-      if (uploadRes.success && uploadRes.data?.url) {
-        onImageUploaded(uploadRes.data.url);
-      } else {
-        Alert.alert('Gagal Upload', uploadRes.error || 'Gagal mengunggah foto ke server.');
-      }
+      await uploadLocalUri(result.uri);
     } catch (e: any) {
       console.error('[PROOF_PICK_ERROR]', e);
       Alert.alert('Error', 'Gagal memproses gambar');
@@ -66,20 +102,23 @@ export const ProofImageUploader: React.FC<ProofImageUploaderProps> = ({
   };
 
   const handleRemove = () => {
-    Alert.alert('Hapus Foto', 'Apakah Anda yakin ingin menghapus foto bukti ini dari database & storage?', [
+    Alert.alert('Hapus Foto', 'Foto akan dihapus dari formulir ini dan dari penyimpanan server.', [
       { text: 'Batal', style: 'cancel' },
       {
         text: 'Hapus',
         style: 'destructive',
         onPress: async () => {
           if (imageUrl) {
-            // Hapus file fisik dari Cloudflare R2 secara asinkron
-            uploadService.deleteImage(imageUrl).catch((err) => {
-              console.warn('[PROOF_REMOVE_WARN] Gagal hapus dari R2:', err);
-            });
+            // Ronde 3 (D-37): hapus R2 ditunggu hasilnya — sebelumnya
+            // fire-and-forget: gagal pun diam, file jadi yatim di R2.
+            const delRes = await uploadService.deleteImage(imageUrl);
+            if (!delRes.success) {
+              AppToast.error('Gagal Hapus di Server', 'Foto sudah dihapus dari formulir, tapi file di server mungkin masih tersimpan. Coba hapus lagi dari halaman Penyimpanan.');
+            }
           }
           onImageUploaded(null);
           setFileSizeKB(null);
+          setPreviewFailed(false);
         },
       },
     ]);
@@ -108,7 +147,13 @@ export const ProofImageUploader: React.FC<ProofImageUploaderProps> = ({
             onPress={() => setPreviewModalVisible(true)}
             activeOpacity={0.85}
           >
-            <Image source={{ uri: imageUrl }} style={styles.previewImage} resizeMode="cover" />
+            <Image source={{ uri: imageUrl }} style={styles.previewImage} resizeMode="cover" onError={() => setPreviewFailed(true)} />
+            {previewFailed && (
+              <View style={[styles.previewImage, styles.previewFailedBox]}>
+                <Ionicons name="image-outline" size={28} color={Colors.textTertiary} />
+                <Text style={styles.previewFailedText}>Foto gagal dimuat</Text>
+              </View>
+            )}
             <View style={styles.zoomIconOverlay}>
               <Ionicons name="scan-outline" size={18} color="#FFFFFF" />
             </View>
@@ -145,6 +190,22 @@ export const ProofImageUploader: React.FC<ProofImageUploaderProps> = ({
             <View style={styles.loadingBox}>
               <ActivityIndicator size="small" color={Colors.primaryStart} />
               <Text style={styles.loadingText}>Mengompresi & mengupload...</Text>
+            </View>
+          ) : retryUri ? (
+            // Ronde 3 (D-38): upload gagal — foto masih di HP, tawarkan
+            // coba lagi atau buang, jangan paksa foto ulang dari nol.
+            <View style={styles.retryBox}>
+              <Ionicons name="cloud-upload-outline" size={28} color={Colors.warning} />
+              <Text style={styles.retryTitle}>Upload gagal, foto masih tersimpan</Text>
+              <Text style={styles.retryDesc}>Periksa koneksi internet, lalu coba unggah lagi tanpa memotret ulang.</Text>
+              <View style={styles.buttonRow}>
+                <TouchableOpacity style={styles.cameraBtn} onPress={handleRetryUpload} activeOpacity={0.8} accessibilityRole="button" accessibilityLabel="Coba upload lagi">
+                  <Text style={styles.cameraBtnTitle}>Coba Upload Lagi</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={styles.galleryBtn} onPress={() => { setRetryUri(null); setFileSizeKB(null); }} activeOpacity={0.8} accessibilityRole="button" accessibilityLabel="Buang foto yang gagal diupload">
+                  <Text style={styles.galleryBtnTitle}>Buang Foto</Text>
+                </TouchableOpacity>
+              </View>
             </View>
           ) : (
             <View style={styles.buttonRow}>
@@ -341,11 +402,42 @@ const styles = StyleSheet.create({
     borderRadius: BorderRadius.md,
     overflow: 'hidden',
     position: 'relative',
-    backgroundColor: '#000',
+    // Ronde 3 (F-15): dulu '#000' — gambar rusak tampil kotak hitam.
+    backgroundColor: Colors.border,
   },
   previewImage: {
     width: '100%',
     height: '100%',
+  },
+  previewFailedBox: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 2,
+  },
+  previewFailedText: {
+    fontSize: 9,
+    color: Colors.textTertiary,
+    textAlign: 'center',
+  },
+  retryBox: {
+    alignItems: 'center',
+    gap: Spacing.sm,
+    paddingVertical: Spacing.sm,
+  },
+  retryTitle: {
+    fontSize: FontSize.sm,
+    fontWeight: FontWeight.bold,
+    color: Colors.textPrimary,
+    textAlign: 'center',
+  },
+  retryDesc: {
+    fontSize: FontSize.xs,
+    color: Colors.textSecondary,
+    textAlign: 'center',
+    lineHeight: 17,
   },
   zoomIconOverlay: {
     position: 'absolute',

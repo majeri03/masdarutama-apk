@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
-import { View, Text, StyleSheet, TouchableOpacity, Animated, Easing, Vibration, Image, LogBox } from 'react-native';
+import { View, Text, TextInput, StyleSheet, TouchableOpacity, Animated, Easing, Vibration, Image, LogBox } from 'react-native';
 import { NavigationContainer, DefaultTheme, useNavigation } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
@@ -12,6 +12,15 @@ LogBox.ignoreLogs([
   'expo-notifications: Android Push notifications',
   '`expo-notifications` functionality is not fully supported in Expo Go',
 ]);
+
+// Ronde 3 (font scale): skala font sistem 1.5+ dulu memecah layout
+// (teks meluber dari kartu/tombol) karena tidak ada satu pun
+// allowFontScaling/maxFontSizeMultiplier di repo. Batas 1.3x: preferensi
+// pengguna tetap dihormati sampai 1.3x, tapi layout tidak hancur di
+// atas itu. BUKAN allowFontScaling={false} — aksesibilitas tetap jalan.
+const MAX_FONT_SCALE = 1.3;
+(Text as any).defaultProps = { ...(Text as any).defaultProps, maxFontSizeMultiplier: MAX_FONT_SCALE };
+(TextInput as any).defaultProps = { ...(TextInput as any).defaultProps, maxFontSizeMultiplier: MAX_FONT_SCALE };
 
 // Import state store
 import { useAuthStore } from './src/stores/auth.store';
